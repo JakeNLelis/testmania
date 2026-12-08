@@ -8,6 +8,7 @@ This repository is an early-stage foundation. Product capabilities, folders, dep
 
 ## Working rules
 
+- For feature work, start a `feat/` branch from the latest `dev` and target `dev` for its pull request, unless the user explicitly specifies a different workflow. See [contributing](CONTRIBUTING.md) for branch promotion.
 - Prefer the smallest complete change that solves the stated problem. Explain a new dependency, abstraction, generated file, or public interface when its value is not obvious.
 - Trace the actual execution path and existing conventions before changing behavior. Do not build duplicate systems, speculative compatibility layers, or empty scaffolds to imply progress.
 - Validate external input and handle errors at the boundary. Keep expected failures visible; do not catch exceptions solely to produce a success result, suppress warnings, or fall back silently.
