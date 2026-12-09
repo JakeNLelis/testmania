@@ -31,6 +31,7 @@ import {
   validateTargetUrl,
 } from "@testmania/core";
 import { RunEventBus } from "./events/run-bus.js";
+import { registerExtendedRoutes } from "./routes/extended.js";
 import { seedExampleWorkspace } from "./seed.js";
 import { FilesystemArtifactStore } from "./storage/fs-artifact-store.js";
 import { SqliteRepository } from "./storage/sqlite-repository.js";
@@ -805,6 +806,8 @@ export function createApp(options: CreateAppOptions = {}) {
     if (!repo.deleteProviderProfile(id.data)) return reply.code(404).send({ error: "Provider not found" });
     return { deleted: true };
   });
+
+  registerExtendedRoutes({ app, repo, artifactStore, eventBus, dataDir });
 
   return { app, repo, artifactStore, eventBus };
 }
