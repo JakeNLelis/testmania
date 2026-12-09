@@ -1,3 +1,3 @@
-# Browser integration
+# `@testmania/browser`
 
-Reserved for browser automation integration if the implemented worker needs a separate package. Playwright is a candidate, not an installed dependency.
+Playwright browser journey execution, standalone `APIRequestContext` backend testing, DOM-first app discovery & WCAG 2.5.8 checks, `pngjs`/`pixelmatch` visual regression diffs, multi-viewport responsive capture, manual SSO session capture helper, and HTML/ZIP report exporters.
