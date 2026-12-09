@@ -1,6 +1,6 @@
 # Contributing
 
-Testmania is at the foundation stage. Documentation, focused design proposals, issue reports, and small improvements are welcome. No application or development environment is available yet.
+Testmania is at the starter stage. Documentation, focused design proposals, issue reports, and small improvements are welcome.
 
 ## Before you begin
 
@@ -34,7 +34,7 @@ Open a pull request from your fork's feature branch to **`JakeNLelis/testmania:d
 
 ## Setting up and testing
 
-There are no dependency installation, application startup, Docker, or test commands yet. The first implementation must document its prerequisites, local development commands, and meaningful automated checks in the same change. Do not ask contributors to use credentials or paid services to run basic checks when a local fixture can cover the behavior.
+Follow the [local or Docker setup](README.md#run-locally) in the README. Run `pnpm build`, `pnpm typecheck`, and `pnpm test` for changes affecting the workspace. Docker changes should also be checked with `docker compose config` and, when Docker is available, a container startup and health check. Do not ask contributors to use credentials or paid services to run basic checks when a local fixture can cover the behavior.
 
 ## Using coding agents
 
