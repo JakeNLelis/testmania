@@ -4,16 +4,50 @@ services:
       context: .
       target: server
     init: true
+    environment:
+      HOST: "0.0.0.0"
+      PORT: "43123"
+      TESTMANIA_DATA_DIR: "/data"
+      TESTMANIA_EXAMPLE_APP_URL: "http://example-app:43199"
+    volumes:
+      - testmania_data:/data
     healthcheck:
       test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:43123/api/health').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"]
       interval: 10s
       timeout: 3s
       retries: 5
+
+  example-app:
+    build:
+      context: .
+      target: example-app
+    init: true
+    environment:
+      HOST: "0.0.0.0"
+      EXAMPLE_APP_PORT: "43199"
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:43199/api/health').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+
   worker:
     build:
       context: .
       target: worker
     init: true
+    shm_size: "1gb"
+    environment:
+      TESTMANIA_API_URL: "http://server:43123"
+      TESTMANIA_WORKER_POLL_MS: "1000"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    depends_on:
+      server:
+        condition: service_healthy
+      example-app:
+        condition: service_healthy
+
   web:
     build:
       context: .
@@ -23,3 +57,6 @@ services:
     depends_on:
       server:
         condition: service_healthy
+
+volumes:
+  testmania_data:

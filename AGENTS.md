@@ -4,7 +4,7 @@ Read the root README and the documents relevant to the task before changing this
 
 ## Current state
 
-This repository is an early-stage starter. The dashboard, health endpoint, and idle worker run locally; browser testing, AI integration, persistence, and product capabilities marked proposed in the docs are not implemented. Do not invent working integrations, metrics, approvals, or test results. Preserve unrelated work and inspect Git status before editing.
+Testmania runs locally and via Docker Compose with SQLite persistence, filesystem artifact storage, Playwright browser/API/discovery execution, visual baseline diffs, responsive design reviews, optional AI provider adapters (including local/OSS Sign in with ChatGPT OAuth), a bundled Pulseboard example app, and a project-local formal verification check (`pnpm verify:formal`). Hosted multi-user authentication, PostgreSQL/object-storage deployment, and Testmania's own software license remain unimplemented/undecided. Do not invent live external provider results or hosted verification. Preserve unrelated work and inspect Git status before editing.
 
 ## Working rules
 

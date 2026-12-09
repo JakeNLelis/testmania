@@ -9,6 +9,7 @@ The skill folders in `.agents/skills/` were installed for this project from the 
 | TypeScript and verification | [backnotprop/pstack](https://github.com/backnotprop/pstack/tree/16c0dd4f8ba0b3a56e73216298948df6950f2d55/skills) | create-formal-verification-skill, typescript-best-practices, principle-type-system-discipline |
 | Ponytail | [DietrichGebert/ponytail v5.3.3](https://github.com/DietrichGebert/ponytail/tree/v5.3.3/skills) | ponytail, ponytail-audit, ponytail-debt, ponytail-gain, ponytail-help, ponytail-review |
 | UI library selection | Supplied directly by the project owner | pick-ui-library |
+| Formal verification (project-local) | Generated for Testmania (`verification/run-lifecycle/`) | verify-run-lifecycle |
 
 Upstream license texts for the four downloaded repositories are in [`third-party-licenses/`](third-party-licenses/). The supplied custom skill is included as provided; its separate licensing terms have not been established. Testmania's own license has not yet been chosen. Check upstream licenses and local modifications before redistribution or updates.
 

@@ -1,31 +1,68 @@
 # Testmania
 
-Testmania is an early-stage, open-source project for running and reviewing automated web tests. Its intended interface maps screens and the paths between them, with screenshots and failures connected to each run.
+Testmania is an open-source, local-first and self-hosted web testing workspace for running real browser journeys and backend API checks, visualizing observed screen-flow maps, reviewing visual regression diffs, and conducting responsive design reviews.
 
-**Status: early starter.** The workspace runs a dashboard, an API health endpoint, and an idle worker. Browser testing, screen maps, AI integrations, persistence, and releases are not implemented. Testmania's own license remains undecided.
+**License status:** Testmania's own license has not yet been selected. Third-party skills and dependencies retain their own licenses.
 
-The initial direction is local and self-hosted. A first usable slice should test a web journey against an example application, capture evidence, and present the visited screens and outcomes. Browser and API testing, test accounts, optional AI assistance, and a future multi-user deployment are part of the broader direction; see [product scope](docs/product.md) for their status.
+## Implemented capabilities
 
-## Start here
+- **Projects, environments & dedicated test accounts**: Manage target application URLs (protected by an SSRF/URL policy guard), synthetic form-login accounts with encrypted passwords and Playwright `storageState` session reuse/expiry checks, and user-driven manual SSO session import. Login flows can always be tested cleanly with `freshSession: true`.
+- **Real browser & API execution (`@testmania/browser`)**: Isolated Playwright `BrowserContext` journeys with explicit assertions (visibility, text, URL, zero console errors, real DOM WCAG 2.5.8 24×24px touch targets, horizontal overflow), Playwright `APIRequestContext` standalone REST API suites sharing session state, DOM-first automated app discovery crawls, and optional Playwright `.trace.zip` artifacts.
+- **Live observed screen-flow map (`@testmania/web`)**: Real captured PNG screenshots rendered as interactive `@xyflow/react` nodes connected by observed action transitions, streamed over SSE, paired with an accessible list/table view toggle, step/assertion/network evidence tabs, printable HTML reports, and redacted ZIP evidence bundles. Unvisited states are never fabricated.
+- **Visual regression vs. visual evidence**: Deterministic `pngjs` + `pixelmatch` pixel-diff comparison against explicitly approved `VisualBaseline` records with diff highlights and an approval workflow.
+- **Design review & responsive previews**: Real Desktop (`1280×800`), Tablet (`768×1024`), and Mobile (`393×852`) Playwright captures, uploaded reference mockup or optional server-side Figma REST frame import, persisted coordinate pin annotations, and human approval tracking.
+- **Optional AI providers (`@testmania/ai`)**: Deterministic browser, API, discovery, and visual-diff runs require **zero AI calls**. Optional opt-in adapters support local OpenAI-compatible models (Ollama/LM Studio/vLLM), OpenAI API keys, Anthropic Console API keys (Claude subscription tokens are explicitly rejected), and the officially supported open-source/local **Sign in with ChatGPT** OAuth 2.0 PKCE plan-usage flow. AI triage is explicitly labeled advisory only.
+- **Formal verification**: Project-local formal verification skill (`.agents/skills/verify-run-lifecycle`) and exhaustive state-space verifier (`pnpm verify:formal`) covering the run lifecycle state machine (`packages/core/src/state-machine.ts`).
+- **Bundled example app (`apps/example-app`)**: Self-contained local "Pulseboard" target with synthetic `admin`/`editor`/`viewer` accounts, auth/session expiry, REST API CRUD, and visual/assertion regression flags so contributors can verify passing and failing runs end-to-end with zero paid services.
 
-- [Architecture and repository layout](docs/architecture.md)
-- [Engineering and review standards](docs/engineering.md)
+## Documentation
+
+- [Domain glossary](GLOSSARY.md)
+- [Product direction & status](docs/product.md)
+- [Architecture & storage seams](docs/architecture.md)
+- [Architecture decisions](docs/decisions/)
+- [Research: Open Design AI audit](docs/research/open-design-ai-audit.md) and [AI providers & auth](docs/research/ai-providers-and-auth.md)
+- [Engineering & review standards](docs/engineering.md)
 - [Contributing](CONTRIBUTING.md)
-- [Agent guidance](AGENTS.md) and [project-scoped skill inventory](.agents/SKILLS.md)
-- [Security reporting](SECURITY.md)
+- [Security & privacy model](SECURITY.md)
+- [Agent guidance](AGENTS.md) and [project-local skills](.agents/SKILLS.md)
 
 ## Run locally
 
-Install Node.js 24 and enable Corepack, then run:
+Install Node.js 24 (Node 22.13+ also works with built-in `node:sqlite`) and enable Corepack, then run:
 
 ```bash
 corepack enable
 pnpm install --frozen-lockfile
+pnpm --filter @testmania/browser exec playwright install chromium
 pnpm dev
 ```
 
-Open `http://127.0.0.1:5173`. The dashboard checks the API at `http://127.0.0.1:43123/api/health` through the Vite proxy. Stop all three processes with Ctrl+C. Use `pnpm build`, `pnpm typecheck`, and `pnpm test` to verify the workspace. To change the API port, set `PORT` for the server and `TESTMANIA_API_URL` to the matching URL for Vite.
+Open `http://127.0.0.1:5173`. `pnpm dev` starts four local processes:
+- Dashboard (`http://127.0.0.1:5173`) proxying `/api` to the server
+- API server (`http://127.0.0.1:43123`) persisting SQLite metadata and artifacts in `.testmania/`
+- Playwright test worker polling the API server
+- Bundled Pulseboard example app (`http://127.0.0.1:43199`)
 
-## Run with Docker
+Click **Seed Pulseboard Example App** on Overview, then click **Start Live Run** to watch a real authenticated browser journey stream screenshots and assertions live.
 
-With Docker Engine and Compose installed, run `docker compose up --build` and open `http://127.0.0.1:48173`. Set `TESTMANIA_WEB_PORT` to use a different host port. Stop it with Ctrl+C, then run `docker compose down` to remove its containers and network. This starter stores no application data and does not yet include browser binaries; the worker is idle until test execution is implemented. The Compose setup is for local use and does not provide authentication or a public deployment configuration.
+### Verification commands
+
+```bash
+pnpm build          # TypeScript + Vite production build across all packages and apps
+pnpm typecheck      # Strict typecheck across all workspaces
+pnpm test           # Unit, API, SQLite persistence, AI mock-OAuth, and real Playwright E2E tests
+pnpm verify:formal  # Exhaustive BFS formal check of run lifecycle state machine invariants
+```
+
+## Run with Docker Compose
+
+With Docker Engine and Compose installed:
+
+```bash
+docker compose up --build
+```
+
+Open `http://127.0.0.1:48173` (override host port with `TESTMANIA_WEB_PORT`). SQLite metadata, encrypted secrets key, and artifacts persist across restarts in the `testmania_data` volume mounted to `/data` in the `server` container. The `worker` container bundles Playwright Chromium and includes `host.docker.internal` mapping for testing targets running on your host as well as the bundled `example-app` container (`http://example-app:43199`).
+
+Stop and remove containers/network with `docker compose down` (add `-v` only if you want to wipe persisted data). This Compose configuration is designed for local self-hosting and does not include hosted multi-user authentication or public internet hardening.

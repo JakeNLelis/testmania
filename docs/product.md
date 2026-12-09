@@ -1,22 +1,23 @@
-# Product direction
+# Product direction & capability status
 
 ## Goal
 
-Help a developer or tester understand what happened during an automated test by connecting a real browser journey to screens, actions, assertions, and evidence. The primary installation target is a local or self-hosted environment. A future hosted, multi-user service is possible but is not part of the first delivery.
+Help developers and testers understand what actually happened during automated web tests by connecting real browser journeys and backend API checks to observed screens, actions, explicit assertions, visual diffs, and inspectable evidence. Testmania is local-first and self-hosted, with storage and ownership seams designed so a future hosted multi-user deployment can be built cleanly.
 
-## First usable slice: proposed
+## Implemented (Local & Self-Hosted)
 
-Run one browser journey against a bundled example application, capture visited screen states and actions, and show the run's status, failures, and screenshots in a navigable visual map. Support a dedicated test account where the journey requires authentication. Define success and failure using explicit assertions; a screenshot alone is evidence, not an assertion.
+- **Projects, environments, suites, scenarios & run history** persisted in SQLite (`node:sqlite`) with filesystem artifact storage.
+- **Real browser & API testing** via Playwright (`BrowserContext` journeys + `APIRequestContext` backend suites sharing session cookies) against any allowed target URL, including the bundled Pulseboard example app.
+- **Automated DOM-first discovery & auditing**: Same-origin crawler with safe-action filtering, real DOM WCAG 2.5.8 `24×24px` touch target checks, horizontal overflow detection, and basic accessibility/broken-image checks.
+- **Live observed screen-flow map**: Interactive `@xyflow/react` graph where every node is a real captured PNG screenshot and every edge is an observed transition, paired with an accessible list/table view, linked assertion/network/console tabs, printable HTML reports, and redacted ZIP evidence bundles.
+- **Visual regression (separate from visual evidence and AI)**: Deterministic `pngjs`/`pixelmatch` diffs against explicitly approved `VisualBaseline` records with an explicit approval workflow.
+- **Design reviews & responsive previews**: Desktop/Tablet/Mobile viewport captures, uploaded mockup or optional server-side Figma REST import, persisted pin annotations, and human review approvals.
+- **Dedicated test accounts & session reuse**: Encrypted credentials and Playwright `storageState`, automatic expiry detection, dedicated `freshSession` login-flow testing, and user-driven manual SSO session capture/import (never bypassing MFA or IdP policies).
+- **Optional AI assistance**: Local Ollama / OpenAI-compatible servers, OpenAI API keys, Anthropic Console API keys (Claude subscription tokens explicitly rejected), and official open-source/local Sign in with ChatGPT OAuth PKCE plan-usage integration. All deterministic tests run without AI; AI visual/failure analysis is strictly advisory.
+- **Docker Compose self-hosting** with persistent SQLite & artifact storage and Playwright Chromium in the worker container.
 
-The details, including automatic discovery versus a predefined journey and the first authentication mechanism, need to be decided before implementation. Nothing in this repository currently performs these functions.
+## External prerequisites & not-yet-implemented hosted capabilities
 
-## Later candidates
-
-- Standalone API testing and correlation between browser actions and observed requests.
-- AI-assisted exploration, planning, and analysis with explicit provider choice. Existing tests should be runnable without AI when their execution does not depend on it.
-- User-authorized ChatGPT plan integration where officially supported, separately billed API providers, and compatible local models. Availability, permissions, and model capabilities must be verified when implemented.
-- Visual regression against approved baselines, in addition to human-readable screenshots and possible AI visual review. These are different capabilities.
-- Multiple test accounts and roles, manual SSO session capture, and expiry handling. Login tests must remain possible even if a session is reused.
-- Docker Compose deployment, followed by optional multi-user hosting, PostgreSQL, object storage, and remotely isolated workers as needed.
-
-These are directions, not promises, implemented features, or an ordered release schedule.
+- **Live external AI / Figma / SSO sign-in**: Connecting real ChatGPT Plus/Pro plan usage, OpenAI/Anthropic APIs, Figma frames, or Google/enterprise SSO requires the user's own accounts/keys and interactive sign-in where applicable.
+- **Hosted multi-user deployment (proposed / future)**: PostgreSQL repository adapter, S3/object storage adapter, Testmania user authentication, tenant authorization, remote worker sandboxing, and public deployment hardening are not yet implemented; local mode is explicitly single-user (`owner_id = 'local'`).
+- **License selection**: Testmania's own software license has not yet been chosen.
