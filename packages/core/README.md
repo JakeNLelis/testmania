@@ -1,3 +1,3 @@
-# Core
+# `@testmania/core`
 
-Reserved for shared domain concepts when their boundaries are defined. No package or public interface exists yet.
+Shared domain schemas, branded IDs, run lifecycle state machine, URL/SSRF policy guard, AES-256-GCM secret storage (`SecretBox`), and per-run secret redaction (`ScopedRedactor`).
