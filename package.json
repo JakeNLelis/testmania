@@ -7,7 +7,8 @@
     "dev": "concurrently -k -n server,web,worker,example -c blue,green,yellow,magenta \"pnpm --filter @testmania/server dev\" \"pnpm --filter @testmania/web dev\" \"pnpm --filter @testmania/worker dev\" \"pnpm --filter @testmania/example-app dev\"",
     "build": "pnpm -r --if-present build",
     "typecheck": "pnpm -r --if-present typecheck",
-    "test": "pnpm -r --if-present test"
+    "test": "pnpm -r --if-present test",
+    "verify:formal": "pnpm --filter @testmania/core exec tsx ../../verification/run-lifecycle/verify-run-lifecycle.ts"
   },
   "devDependencies": { "concurrently": "10.1.0", "typescript": "7.0.2" }
 }
