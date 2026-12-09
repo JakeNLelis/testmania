@@ -1,3 +1,3 @@
 # Application server
 
-Reserved for the proposed API and run coordination. The framework, API, and persistence implementation are undecided.
+Fastify API starter. `GET /api/health` returns the API status. Run coordination and persistence are not implemented. See the [setup guide](../../README.md#run-locally).
