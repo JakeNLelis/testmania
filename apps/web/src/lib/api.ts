@@ -396,7 +396,11 @@ export const api = {
       loginUrl?: string;
       username?: string;
       password?: string;
+      usernameSelector?: string;
+      passwordSelector?: string;
+      submitSelector?: string;
       authCheckUrl?: string | null;
+      authCheckSelector?: string | null;
       reuseSession?: boolean;
     },
   ) =>

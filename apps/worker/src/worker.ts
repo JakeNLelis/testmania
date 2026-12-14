@@ -221,7 +221,8 @@ export class TestmaniaWorker {
       } else if (scenario.kind === "api") {
         // If API steps need an authenticated session and we don't have one yet, obtain it via browser login
         let storageState = account && !scenario.freshSession ? account.secrets.sessionStateJson : null;
-        if (!storageState && account && !scenario.freshSession && account.loginMode === "form") {
+        let authFailed: string | null = null;
+        if (!storageState && account && !scenario.freshSession) {
           const authBootstrap = await runBrowserScenario({
             runId: run.id,
             projectId: run.projectId,
@@ -239,18 +240,28 @@ export class TestmaniaWorker {
               signal: controller.signal,
             },
           });
-          storageState = authBootstrap.storageStateJson;
+          if (authBootstrap.outcome !== "passed") {
+            authFailed = authBootstrap.errorMessage ?? "Authentication failed before API steps";
+          } else {
+            storageState = authBootstrap.storageStateJson;
+          }
         }
-        const res = await runApiScenario({
-          scenario,
-          environment,
-          storageStateJson: storageState,
-          redactor,
-          callbacks: { emit, signal: controller.signal },
-        });
-        outcome = res.outcome;
-        summary = res.summary;
-        errorMessage = res.errorMessage;
+        if (authFailed) {
+          outcome = "failed";
+          summary = authFailed;
+          errorMessage = authFailed;
+        } else {
+          const res = await runApiScenario({
+            scenario,
+            environment,
+            storageStateJson: storageState,
+            redactor,
+            callbacks: { emit, signal: controller.signal },
+          });
+          outcome = res.outcome;
+          summary = res.summary;
+          errorMessage = res.errorMessage;
+        }
       } else {
         const res = await runDiscoveryScenario({
           runId: run.id,

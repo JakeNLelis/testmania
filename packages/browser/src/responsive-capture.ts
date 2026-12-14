@@ -1,5 +1,6 @@
 import { chromium } from "playwright";
-import { type Viewport, validateTargetUrl } from "@testmania/core";
+import { type UrlPolicy, type Viewport, validateTargetDestination } from "@testmania/core";
+import { installContextUrlGuard } from "./url-guard.js";
 import { comparePngBuffers } from "./visual-diff.js";
 
 export const RESPONSIVE_PRESETS: ReadonlyArray<{
@@ -25,9 +26,8 @@ export async function captureResponsiveSnapshots(params: {
   storageStateJson?: string | null;
   referencePngBuffer?: Buffer | null;
 }): Promise<CapturedResponsiveSnapshot[]> {
-  const urlCheck = validateTargetUrl(params.targetUrl, {
-    allowLocalTargets: params.allowLocalTargets ?? true,
-  });
+  const policy: UrlPolicy = { allowLocalTargets: params.allowLocalTargets ?? true };
+  const urlCheck = await validateTargetDestination(params.targetUrl, policy);
   if (!urlCheck.ok) {
     throw new Error(urlCheck.reason);
   }
@@ -40,6 +40,7 @@ export async function captureResponsiveSnapshots(params: {
         viewport: item.viewport,
         ...(params.storageStateJson ? { storageState: JSON.parse(params.storageStateJson) } : {}),
       });
+      await installContextUrlGuard(context, policy);
       try {
         const page = await context.newPage();
         await page.goto(urlCheck.normalizedUrl, { waitUntil: "networkidle", timeout: 25_000 });

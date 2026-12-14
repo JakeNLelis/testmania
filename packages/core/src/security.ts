@@ -1,5 +1,9 @@
+import { execFileSync } from "node:child_process";
 import { createCipheriv, createDecipheriv, createHash, randomBytes } from "node:crypto";
+import { lookup as dnsLookup } from "node:dns/promises";
 import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { isIP } from "node:net";
+import { userInfo } from "node:os";
 import { dirname } from "node:path";
 
 export interface UrlPolicy {
@@ -11,6 +15,17 @@ export type UrlValidationResult =
   | { ok: true; normalizedUrl: string; origin: string }
   | { ok: false; reason: string };
 
+export interface AddressClassification {
+  isLocal: boolean;
+  isMetadata: boolean;
+  isPrivate: boolean;
+}
+
+export type DnsLookupFn = (
+  hostname: string,
+  options: { all: true },
+) => Promise<Array<{ address: string; family: number }>>;
+
 const BLOCKED_METADATA_HOSTS = new Set([
   "169.254.169.254",
   "169.254.170.2",
@@ -20,52 +35,148 @@ const BLOCKED_METADATA_HOSTS = new Set([
   "100.100.100.200",
 ]);
 
-function isPrivateOrLoopbackIp(host: string): { isLocal: boolean; isMetadata: boolean; isPrivate: boolean } {
-  const clean = host.replace(/^\[|\]$/g, "").toLowerCase();
-  if (clean === "localhost" || clean === "127.0.0.1" || clean === "::1" || clean === "host.docker.internal") {
+function classifyIpv4Parts(a: number, b: number, c: number, d: number): AddressClassification {
+  if (a === 169 && b === 254) {
+    return { isLocal: false, isMetadata: true, isPrivate: true };
+  }
+  if (a === 100 && b === 100 && c === 100 && d === 200) {
+    return { isLocal: false, isMetadata: true, isPrivate: true };
+  }
+  if (a === 0) {
+    return { isLocal: false, isMetadata: true, isPrivate: true };
+  }
+  if (a === 127) {
+    return { isLocal: true, isMetadata: false, isPrivate: true };
+  }
+  if (a === 10 || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168)) {
+    return { isLocal: false, isMetadata: false, isPrivate: true };
+  }
+  if (a === 100 && b >= 64 && b <= 127) {
+    return { isLocal: false, isMetadata: false, isPrivate: true };
+  }
+  return { isLocal: false, isMetadata: false, isPrivate: false };
+}
+
+function parseIpv6Groups(raw: string): number[] | null {
+  const withoutZone = raw.split("%")[0] ?? raw;
+  const parts = withoutZone.toLowerCase().split("::");
+  if (parts.length > 2) return null;
+
+  const parseSegment = (segment: string): number[] | null => {
+    if (!segment) return [];
+    const tokens = segment.split(":");
+    const out: number[] = [];
+    for (let i = 0; i < tokens.length; i += 1) {
+      const tok = tokens[i]!;
+      if (tok.includes(".")) {
+        if (i !== tokens.length - 1) return null;
+        const v4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(tok);
+        if (!v4) return null;
+        const octets = [Number(v4[1]), Number(v4[2]), Number(v4[3]), Number(v4[4])];
+        if (octets.some((o) => o < 0 || o > 255)) return null;
+        out.push((octets[0]! << 8) | octets[1]!, (octets[2]! << 8) | octets[3]!);
+      } else {
+        if (!/^[0-9a-f]{1,4}$/.test(tok)) return null;
+        out.push(parseInt(tok, 16));
+      }
+    }
+    return out;
+  };
+
+  if (parts.length === 1) {
+    const groups = parseSegment(parts[0]!);
+    return groups && groups.length === 8 ? groups : null;
+  }
+
+  const left = parseSegment(parts[0]!);
+  const right = parseSegment(parts[1]!);
+  if (!left || !right) return null;
+  const missing = 8 - (left.length + right.length);
+  if (missing < 1) return null;
+  return [...left, ...Array<number>(missing).fill(0), ...right];
+}
+
+export function classifyAddress(rawHost: string): AddressClassification {
+  const clean = rawHost.replace(/^\[|\]$/g, "").split("%")[0]!.toLowerCase();
+  if (clean === "localhost" || clean === "host.docker.internal") {
     return { isLocal: true, isMetadata: false, isPrivate: true };
   }
   if (BLOCKED_METADATA_HOSTS.has(clean)) {
     return { isLocal: false, isMetadata: true, isPrivate: true };
   }
-  if (clean === "0.0.0.0" || clean === "::") {
-    return { isLocal: false, isMetadata: true, isPrivate: true };
-  }
-  // IPv4 CIDR checks
+
   const ipv4Match = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(clean);
   if (ipv4Match) {
-    const [a, b] = [Number(ipv4Match[1]), Number(ipv4Match[2])];
-    if (a === 127) return { isLocal: true, isMetadata: false, isPrivate: true };
-    if (a === 169 && b === 254) return { isLocal: false, isMetadata: true, isPrivate: true };
-    if (a === 10 || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168)) {
+    return classifyIpv4Parts(
+      Number(ipv4Match[1]),
+      Number(ipv4Match[2]),
+      Number(ipv4Match[3]),
+      Number(ipv4Match[4]),
+    );
+  }
+
+  const v6 = parseIpv6Groups(clean);
+  if (v6) {
+    // :: (unspecified)
+    if (v6.every((g) => g === 0)) {
+      return { isLocal: false, isMetadata: true, isPrivate: true };
+    }
+    // ::1 (loopback)
+    if (v6.slice(0, 7).every((g) => g === 0) && v6[7] === 1) {
+      return { isLocal: true, isMetadata: false, isPrivate: true };
+    }
+    // ::ffff:0:0/96 (IPv4-mapped IPv6, including normalized hex like ::ffff:a9fe:a9fe)
+    if (v6.slice(0, 5).every((g) => g === 0) && v6[5] === 0xffff) {
+      const a = (v6[6]! >> 8) & 0xff;
+      const b = v6[6]! & 0xff;
+      const c = (v6[7]! >> 8) & 0xff;
+      const d = v6[7]! & 0xff;
+      return classifyIpv4Parts(a, b, c, d);
+    }
+    // fe80::/10 (link-local, fe80 .. febf)
+    if ((v6[0]! & 0xffc0) === 0xfe80) {
+      return { isLocal: false, isMetadata: true, isPrivate: true };
+    }
+    // fc00::/7 (unique local IPv6)
+    if ((v6[0]! & 0xfe00) === 0xfc00) {
       return { isLocal: false, isMetadata: false, isPrivate: true };
     }
-    if (a === 0 || (a === 100 && b >= 64 && b <= 127)) {
+    // ff00::/8 (multicast)
+    if ((v6[0]! & 0xff00) === 0xff00) {
       return { isLocal: false, isMetadata: false, isPrivate: true };
     }
   }
-  // IPv6 link-local (fe80::/10), unique local (fc00::/7), IPv4-mapped loopback/link-local
-  if (
-    clean.startsWith("fe80:") ||
-    clean.startsWith("fc") ||
-    clean.startsWith("fd") ||
-    clean.startsWith("::ffff:127.") ||
-    clean.startsWith("::ffff:169.254.") ||
-    clean.startsWith("::ffff:10.") ||
-    clean.startsWith("::ffff:192.168.")
-  ) {
-    const isMetadata = clean.startsWith("fe80:") || clean.startsWith("::ffff:169.254.");
-    return { isLocal: clean.startsWith("::ffff:127."), isMetadata, isPrivate: true };
-  }
+
   if (clean.endsWith(".internal") || clean.endsWith(".local")) {
     return { isLocal: false, isMetadata: false, isPrivate: true };
   }
   return { isLocal: false, isMetadata: false, isPrivate: false };
 }
 
+function checkClassifiedHost(
+  host: string,
+  hostWithPort: string,
+  classification: AddressClassification,
+  policy: UrlPolicy,
+): string | null {
+  if (classification.isMetadata) {
+    return `Blocked cloud metadata, link-local, or unspecified address "${host}"`;
+  }
+  const explicitlyAllowed = (policy.allowedHosts ?? []).some(
+    (entry) => entry.toLowerCase() === host || entry.toLowerCase() === hostWithPort,
+  );
+  if (classification.isPrivate && !explicitlyAllowed) {
+    if (classification.isLocal && policy.allowLocalTargets) {
+      return null;
+    }
+    return `Private or local host "${host}" is blocked by current URL policy`;
+  }
+  return null;
+}
+
 /**
- * Validates target URLs against SSRF, cloud metadata, and disallowed schemes.
- * Local mode explicitly permits local test targets while still blocking cloud metadata endpoints.
+ * Validates target URLs lexically against SSRF, cloud metadata, IPv4-mapped IPv6,
+ * link-local IPv6, and disallowed schemes.
  */
 export function validateTargetUrl(rawUrl: string, policy: UrlPolicy): UrlValidationResult {
   let parsed: URL;
@@ -84,27 +195,61 @@ export function validateTargetUrl(rawUrl: string, policy: UrlPolicy): UrlValidat
   }
 
   const host = parsed.hostname.toLowerCase();
-  const classification = isPrivateOrLoopbackIp(host);
-
-  if (classification.isMetadata) {
-    return { ok: false, reason: `Blocked cloud metadata or unspecified address "${host}"` };
-  }
-
-  const explicitlyAllowed = (policy.allowedHosts ?? []).some(
-    (entry) => entry.toLowerCase() === host || entry.toLowerCase() === parsed.host.toLowerCase(),
-  );
-
-  if (classification.isPrivate && !explicitlyAllowed) {
-    if (classification.isLocal && policy.allowLocalTargets) {
-      return { ok: true, normalizedUrl: parsed.toString(), origin: parsed.origin };
-    }
-    return {
-      ok: false,
-      reason: `Private or local host "${host}" is blocked by current URL policy`,
-    };
+  const classification = classifyAddress(host);
+  const failure = checkClassifiedHost(host, parsed.host.toLowerCase(), classification, policy);
+  if (failure) {
+    return { ok: false, reason: failure };
   }
 
   return { ok: true, normalizedUrl: parsed.toString(), origin: parsed.origin };
+}
+
+/**
+ * Validates both the lexical URL and all DNS-resolved destination IP addresses
+ * to prevent DNS aliases or rebinding from reaching blocked internal/metadata targets.
+ */
+export async function validateTargetDestination(
+  rawUrl: string,
+  policy: UrlPolicy,
+  lookupFn: DnsLookupFn = (hostname, opts) => dnsLookup(hostname, opts),
+): Promise<UrlValidationResult> {
+  const lexical = validateTargetUrl(rawUrl, policy);
+  if (!lexical.ok) return lexical;
+
+  const parsed = new URL(lexical.normalizedUrl);
+  const host = parsed.hostname.replace(/^\[|\]$/g, "").toLowerCase();
+  if (isIP(host) !== 0) {
+    return lexical;
+  }
+
+  let records: Array<{ address: string; family: number }>;
+  try {
+    records = await lookupFn(host, { all: true });
+  } catch (error) {
+    return {
+      ok: false,
+      reason: `DNS resolution failed for "${host}": ${error instanceof Error ? error.message : String(error)}`,
+    };
+  }
+
+  if (records.length === 0) {
+    return { ok: false, reason: `DNS resolution returned no addresses for "${host}"` };
+  }
+
+  for (const record of records) {
+    const classification = classifyAddress(record.address);
+    const failure = checkClassifiedHost(
+      record.address,
+      parsed.host.toLowerCase(),
+      classification,
+      policy,
+    );
+    if (failure) {
+      return { ok: false, reason: `Resolved destination for "${host}" blocked: ${failure}` };
+    }
+  }
+
+  return lexical;
 }
 
 export function resolveTargetUrl(baseUrl: string, pathOrUrl: string, policy: UrlPolicy): UrlValidationResult {
@@ -117,9 +262,28 @@ export function resolveTargetUrl(baseUrl: string, pathOrUrl: string, policy: Url
   return validateTargetUrl(resolved, policy);
 }
 
+export function protectSecretFile(filePath: string, platform: NodeJS.Platform = process.platform): {
+  platform: NodeJS.Platform;
+  restricted: boolean;
+} {
+  if (platform === "win32") {
+    try {
+      const username = userInfo().username;
+      execFileSync("icacls", [filePath, "/inheritance:r", "/grant:r", `${username}:(R,W)`], {
+        stdio: "ignore",
+      });
+      return { platform, restricted: true };
+    } catch {
+      return { platform, restricted: false };
+    }
+  }
+  chmodSync(filePath, 0o600);
+  return { platform, restricted: true };
+}
+
 /**
  * AES-256-GCM authenticated secret encryption at rest.
- * Key comes from TESTMANIA_SECRET_KEY (hex/utf8) or a persisted 0600 local keyfile.
+ * Key comes from TESTMANIA_SECRET_KEY (hex/utf8) or a persisted local keyfile.
  */
 export class SecretBox {
   private readonly key: Buffer;
@@ -150,11 +314,7 @@ export class SecretBox {
     mkdirSync(dirname(keyFilePath), { recursive: true });
     const generated = randomBytes(32).toString("hex");
     writeFileSync(keyFilePath, `${generated}\n`, { mode: 0o600 });
-    try {
-      chmodSync(keyFilePath, 0o600);
-    } catch {
-      // Non-POSIX filesystems may ignore chmod.
-    }
+    protectSecretFile(keyFilePath);
     return SecretBox.fromKeyString(generated);
   }
 
