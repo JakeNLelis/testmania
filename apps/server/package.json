@@ -10,6 +10,8 @@
     "test": "tsx --test src/app.test.ts"
   },
   "dependencies": {
+    "@testmania/ai": "workspace:*",
+    "@testmania/browser": "workspace:*",
     "@testmania/core": "workspace:*",
     "fastify": "5.12.8",
     "zod": "4.3.6"

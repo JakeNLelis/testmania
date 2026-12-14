@@ -1,5 +1,22 @@
 {
-  "name": "@testmania/worker", "version": "0.0.0", "private": true, "type": "module",
-  "scripts": { "dev": "tsx watch src/index.ts", "build": "tsc -p tsconfig.json", "typecheck": "tsc --noEmit -p tsconfig.json" },
-  "devDependencies": { "@types/node": "^24.0.0", "tsx": "4.23.15" }
+  "name": "@testmania/worker",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "tsx watch src/index.ts",
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "test": "tsx --test src/worker.test.ts"
+  },
+  "dependencies": {
+    "@testmania/browser": "workspace:*",
+    "@testmania/core": "workspace:*"
+  },
+  "devDependencies": {
+    "@testmania/example-app": "workspace:*",
+    "@testmania/server": "workspace:*",
+    "@types/node": "^24.0.0",
+    "tsx": "4.23.15"
+  }
 }
