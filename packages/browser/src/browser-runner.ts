@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import JSZip from "jszip";
 import { type BrowserContext, type Page, chromium } from "playwright";
 import {
   type AccountId,
@@ -19,12 +20,15 @@ import {
   type ScopedRedactor,
   type SessionStatus,
   type TestAccount,
+  type UrlPolicy,
   type Viewport,
   type VisualBaseline,
   type VisualComparison,
   createId,
   resolveTargetUrl,
+  validateTargetDestination,
 } from "@testmania/core";
+import { installContextUrlGuard } from "./url-guard.js";
 import { comparePngBuffers } from "./visual-diff.js";
 
 export interface AccountWithSecrets extends TestAccount {
@@ -51,7 +55,7 @@ export interface BrowserRunCallbacks {
     sessionStateJson: string | null,
     status: SessionStatus,
   ) => Promise<void>;
-  signal: AbortSignal;
+  signal?: AbortSignal;
 }
 
 export interface BrowserRunResult {
@@ -254,6 +258,30 @@ function stepLabel(step: BrowserStep): string {
   }
 }
 
+function buildUrlPolicy(environment: Environment): UrlPolicy {
+  return {
+    allowLocalTargets: environment.allowLocalTargets,
+    allowedHosts: environment.allowedOrigins.map((o) => {
+      try {
+        return new URL(o).host;
+      } catch {
+        return o;
+      }
+    }),
+  };
+}
+
+async function sanitizeTraceZip(traceBytes: Buffer, redactor: ScopedRedactor): Promise<Buffer> {
+  const zip = await JSZip.loadAsync(traceBytes);
+  const textExt = /\.(trace|network|stacks|json|html|txt)$/i;
+  for (const [name, entry] of Object.entries(zip.files)) {
+    if (entry.dir || !textExt.test(name)) continue;
+    const raw = await entry.async("string");
+    zip.file(name, redactor.redactText(raw));
+  }
+  return await zip.generateAsync({ type: "nodebuffer", compression: "DEFLATE" });
+}
+
 export async function runBrowserScenario(params: {
   runId: RunId;
   projectId: ProjectId;
@@ -265,6 +293,15 @@ export async function runBrowserScenario(params: {
   callbacks: BrowserRunCallbacks;
 }): Promise<BrowserRunResult> {
   const { runId, projectId, scenario, environment, account, baselines, redactor, callbacks } = params;
+
+  if (account?.secrets.password) redactor.addSecret(account.secrets.password);
+  for (const step of scenario.browserSteps) {
+    if (step.kind === "fill" && step.sensitive) {
+      redactor.addSecret(step.value);
+    }
+  }
+
+  const policy = buildUrlPolicy(environment);
   const viewport: Viewport = scenario.viewport ?? { width: 1280, height: 800 };
   const browser = await chromium.launch({ headless: true });
 
@@ -278,6 +315,47 @@ export async function runBrowserScenario(params: {
       ? { storageState: JSON.parse(account.secrets.sessionStateJson) }
       : {}),
   });
+
+  await installContextUrlGuard(context, policy, (blockedUrl, reason) => {
+    void callbacks.emit({
+      kind: "log",
+      level: "warn",
+      message: `Blocked browser request to ${redactor.redactText(blockedUrl)}: ${reason}`,
+    });
+  });
+
+  // Ensure sensitive inputs remain visually masked even during Playwright trace snapshots
+  await context.addInitScript(`(() => {
+    var maskSensitive = function () {
+      var styleId = "tm-sensitive-mask-style";
+      if (!document.getElementById(styleId) && document.head) {
+        var style = document.createElement("style");
+        style.id = styleId;
+        style.textContent = 'input[type="password"], [data-sensitive="true"] { filter: blur(8px) !important; -webkit-text-security: disc !important; }';
+        document.head.appendChild(style);
+      }
+    };
+    if (document.readyState === "loading") {
+      document.addEventListener("DOMContentLoaded", maskSensitive, { once: true });
+    } else {
+      maskSensitive();
+    }
+  })();`);
+
+  const onAbort = () => {
+    void context.close().catch(() => {});
+    void browser.close().catch(() => {});
+  };
+  if (callbacks.signal?.aborted) {
+    onAbort();
+    return {
+      outcome: "canceled",
+      summary: "Run canceled before starting",
+      errorMessage: null,
+      storageStateJson: null,
+    };
+  }
+  callbacks.signal?.addEventListener("abort", onAbort, { once: true });
 
   const tracePath = scenario.captureTrace ? join(tmpdir(), `tm-trace-${runId}.zip`) : null;
   if (tracePath) {
@@ -412,7 +490,7 @@ export async function runBrowserScenario(params: {
     }
 
     for (let i = 0; i < scenario.browserSteps.length; i += 1) {
-      if (callbacks.signal.aborted) {
+      if (callbacks.signal?.aborted) {
         outcome = "canceled";
         firstError = "Run canceled while executing browser steps";
         break;
@@ -437,11 +515,11 @@ export async function runBrowserScenario(params: {
 
         switch (step.kind) {
           case "goto": {
-            const target = resolveTargetUrl(environment.baseUrl, step.pathOrUrl, {
-              allowLocalTargets: environment.allowLocalTargets,
-            });
+            const target = resolveTargetUrl(environment.baseUrl, step.pathOrUrl, policy);
             if (!target.ok) throw new Error(target.reason);
-            await page.goto(target.normalizedUrl, { waitUntil: "networkidle", timeout: 25_000 });
+            const destCheck = await validateTargetDestination(target.normalizedUrl, policy);
+            if (!destCheck.ok) throw new Error(destCheck.reason);
+            await page.goto(destCheck.normalizedUrl, { waitUntil: "networkidle", timeout: 25_000 });
             shouldCaptureScreen = true;
             customScreenLabel = step.label;
             break;
@@ -763,6 +841,19 @@ export async function runBrowserScenario(params: {
           screenId: capturedScreenId,
         });
       } catch (error) {
+        if (callbacks.signal?.aborted) {
+          outcome = "canceled";
+          firstError = "Run canceled while executing browser steps";
+          await callbacks.emit({
+            kind: "step_completed",
+            stepIndex: i,
+            label: redactor.redactText(label),
+            status: "failed",
+            durationMs: Date.now() - startedAt,
+            error: "Run canceled",
+          });
+          break;
+        }
         const durationMs = Date.now() - startedAt;
         const message = redactor.redactText(error instanceof Error ? error.message : String(error));
         failedSteps += 1;
@@ -809,15 +900,17 @@ export async function runBrowserScenario(params: {
       storageStateJson: capturedStorageState,
     };
   } finally {
+    callbacks.signal?.removeEventListener("abort", onAbort);
     if (tracePath) {
       try {
         await context.tracing.stop({ path: tracePath });
-        const traceBytes = await readFile(tracePath);
+        const rawTraceBytes = await readFile(tracePath);
+        const sanitizedBytes = await sanitizeTraceZip(rawTraceBytes, redactor);
         const traceArtifactId = await callbacks.saveArtifact({
           kind: "trace",
           filename: `run-${runId}.trace.zip`,
           contentType: "application/zip",
-          data: traceBytes,
+          data: sanitizedBytes,
         });
         await callbacks.emit({
           kind: "artifact_saved",

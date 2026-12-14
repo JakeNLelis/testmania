@@ -8,11 +8,14 @@ import {
   type RunId,
   type Scenario,
   type ScopedRedactor,
+  type UrlPolicy,
   type Viewport,
   createId,
   resolveTargetUrl,
+  validateTargetDestination,
 } from "@testmania/core";
 import { type AccountWithSecrets, type BrowserRunCallbacks, authenticateContext } from "./browser-runner.js";
+import { installContextUrlGuard } from "./url-guard.js";
 
 const UNSAFE_LINK_PATTERN = /\b(logout|sign\s*out|delete|destroy|remove|reset|revoke|billing|pay|purchase)\b/i;
 
@@ -47,6 +50,16 @@ export async function runDiscoveryScenario(params: {
     includeA11yAudit: true,
     allowFormSubmission: false,
   };
+  const policy: UrlPolicy = {
+    allowLocalTargets: environment.allowLocalTargets,
+    allowedHosts: environment.allowedOrigins.map((o) => {
+      try {
+        return new URL(o).host;
+      } catch {
+        return o;
+      }
+    }),
+  };
   const viewport: Viewport = scenario.viewport ?? { width: 1280, height: 800 };
   const baseOrigin = new URL(environment.baseUrl).origin;
   const browser = await chromium.launch({ headless: true });
@@ -62,9 +75,23 @@ export async function runDiscoveryScenario(params: {
       : {}),
   });
 
+  await installContextUrlGuard(context, policy);
+
+  const onAbort = () => {
+    void context.close().catch(() => {});
+    void browser.close().catch(() => {});
+  };
+  if (callbacks.signal?.aborted) {
+    onAbort();
+    return { outcome: "canceled", summary: "Discovery canceled", errorMessage: null, discoveredUrls: [] };
+  }
+  callbacks.signal?.addEventListener("abort", onAbort, { once: true });
+
   const page = await context.newPage();
   const visited = new Map<string, ObservedScreen>();
   const queue: Array<{ url: string; depth: number; fromScreen: ObservedScreen | null; actionLabel: string }> = [];
+  let failedSteps = 0;
+  let firstError: string | null = null;
 
   try {
     if (account && !scenario.freshSession) {
@@ -102,7 +129,7 @@ export async function runDiscoveryScenario(params: {
     let stepIndex = 0;
 
     while (queue.length > 0 && visited.size < config.maxPages) {
-      if (callbacks.signal.aborted) {
+      if (callbacks.signal?.aborted) {
         return {
           outcome: "canceled",
           summary: "Discovery canceled",
@@ -318,7 +345,25 @@ export async function runDiscoveryScenario(params: {
           screenId: screen.id,
         });
       } catch (error) {
+        if (callbacks.signal?.aborted) {
+          await callbacks.emit({
+            kind: "step_completed",
+            stepIndex,
+            label: `Discover ${normalized.pathname}`,
+            status: "failed",
+            durationMs: Date.now() - startedAt,
+            error: "Discovery canceled",
+          });
+          return {
+            outcome: "canceled",
+            summary: "Discovery canceled",
+            errorMessage: null,
+            discoveredUrls: Array.from(visited.keys()),
+          };
+        }
         const message = redactor.redactText(error instanceof Error ? error.message : String(error));
+        failedSteps += 1;
+        firstError ??= message;
         await callbacks.emit({
           kind: "step_completed",
           stepIndex,
@@ -331,13 +376,17 @@ export async function runDiscoveryScenario(params: {
       stepIndex += 1;
     }
 
+    const failed = failedSteps > 0 || visited.size === 0;
     return {
-      outcome: "passed",
-      summary: `Discovered ${visited.size} unique screen(s) from ${config.startPath}`,
-      errorMessage: null,
+      outcome: failed ? "failed" : "passed",
+      summary: failed
+        ? `Discovery failed (${failedSteps} step error(s)): ${firstError ?? "no screens discovered"}`
+        : `Discovered ${visited.size} unique screen(s) from ${config.startPath}`,
+      errorMessage: failed ? (firstError ?? "No screens were discovered") : null,
       discoveredUrls: Array.from(visited.keys()),
     };
   } finally {
+    callbacks.signal?.removeEventListener("abort", onAbort);
     await context.close().catch(() => {});
     await browser.close().catch(() => {});
   }
