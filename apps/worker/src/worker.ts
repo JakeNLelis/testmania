@@ -1,6 +1,7 @@
 import { hostname } from "node:os";
 import {
   type AccountWithSecrets,
+  captureResponsiveSnapshots,
   runApiScenario,
   runBrowserScenario,
   runDiscoveryScenario,
@@ -83,13 +84,55 @@ export class TestmaniaWorker {
     return { status: res.status, data };
   }
 
+  private async processOneCapture(): Promise<boolean> {
+    const claimed = await this.postJson<{
+      reviewId: string;
+      targetUrl: string;
+      allowedHosts?: string[];
+      storageStateJson: string | null;
+      referencePngBase64: string | null;
+    }>("/api/worker/capture-claim", {});
+    if (claimed.status === 204 || !claimed.data) {
+      return false;
+    }
+
+    const job = claimed.data;
+    try {
+      const captured = await captureResponsiveSnapshots({
+        targetUrl: job.targetUrl,
+        allowLocalTargets: true,
+        allowedHosts: job.allowedHosts,
+        storageStateJson: job.storageStateJson,
+        referencePngBuffer: job.referencePngBase64
+          ? Buffer.from(job.referencePngBase64, "base64")
+          : null,
+      });
+      await this.postJson(`/api/worker/reviews/${job.reviewId}/capture-complete`, {
+        ok: true,
+        snapshots: captured.map((item) => ({
+          preset: item.preset,
+          viewport: item.viewport,
+          pngBase64: item.pngBuffer.toString("base64"),
+          diffPngBase64: item.diffPngBuffer ? item.diffPngBuffer.toString("base64") : null,
+          diffRatio: item.diffRatio ?? null,
+        })),
+      });
+    } catch (error) {
+      await this.postJson(`/api/worker/reviews/${job.reviewId}/capture-complete`, {
+        ok: false,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+    return true;
+  }
+
   async processOne(): Promise<boolean> {
     const claimed = await this.postJson<ClaimBundle>("/api/worker/claim", {
       workerId: this.workerId,
       leaseMs: this.leaseMs,
     });
     if (claimed.status === 204 || !claimed.data) {
-      return false;
+      return this.processOneCapture();
     }
 
     const bundle = claimed.data;

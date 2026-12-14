@@ -23,10 +23,14 @@ export interface CapturedResponsiveSnapshot {
 export async function captureResponsiveSnapshots(params: {
   targetUrl: string;
   allowLocalTargets?: boolean;
+  allowedHosts?: string[];
   storageStateJson?: string | null;
   referencePngBuffer?: Buffer | null;
 }): Promise<CapturedResponsiveSnapshot[]> {
-  const policy: UrlPolicy = { allowLocalTargets: params.allowLocalTargets ?? true };
+  const policy: UrlPolicy = {
+    allowLocalTargets: params.allowLocalTargets ?? true,
+    allowedHosts: params.allowedHosts,
+  };
   const urlCheck = await validateTargetDestination(params.targetUrl, policy);
   if (!urlCheck.ok) {
     throw new Error(urlCheck.reason);

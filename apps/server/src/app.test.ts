@@ -291,3 +291,46 @@ test("visual baseline approval and design review annotations/approvals persist c
     rmSync(dataDir, { recursive: true, force: true });
   }
 });
+
+test("ChatGPT OAuth uses configured published redirect URI and validates /auth/callback state", async () => {
+  const dataDir = tempDir("tm-oauth-");
+  const prevRedirect = process.env.TESTMANIA_CHATGPT_REDIRECT_URI;
+  process.env.TESTMANIA_CHATGPT_REDIRECT_URI = "http://127.0.0.1:48173/auth/callback";
+  const { app } = createApp({ dataDir, logger: false, reaperIntervalMs: 0 });
+  try {
+    const startRes = await app.inject({
+      method: "POST",
+      url: "/api/providers/chatgpt/start-oauth",
+      payload: { name: "Docker ChatGPT" },
+    });
+    assert.equal(startRes.statusCode, 200);
+    const body = startRes.json() as { attemptId: string; redirectUri: string; authorizeUrl: string };
+    assert.equal(body.redirectUri, "http://127.0.0.1:48173/auth/callback");
+    const authUrl = new URL(body.authorizeUrl);
+    const state = authUrl.searchParams.get("state");
+    assert.ok(state);
+
+    // Invalid state must return 400
+    const badCb = await app.inject({
+      method: "GET",
+      url: "/auth/callback?code=abc&state=wrong-state",
+    });
+    assert.equal(badCb.statusCode, 400);
+
+    // Valid state completes callback handler
+    const goodCb = await app.inject({
+      method: "GET",
+      url: `/auth/callback?code=mock-code&state=${encodeURIComponent(state)}`,
+    });
+    assert.equal(goodCb.statusCode, 200);
+    assert.match(goodCb.body, /Sign in with ChatGPT complete/);
+  } finally {
+    if (prevRedirect === undefined) {
+      delete process.env.TESTMANIA_CHATGPT_REDIRECT_URI;
+    } else {
+      process.env.TESTMANIA_CHATGPT_REDIRECT_URI = prevRedirect;
+    }
+    await app.close();
+    rmSync(dataDir, { recursive: true, force: true });
+  }
+});

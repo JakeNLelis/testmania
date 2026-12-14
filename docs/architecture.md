@@ -1,36 +1,23 @@
 # Architecture
 
-## Status
+## Current layout
 
-The workspace includes a React/Vite dashboard, Fastify health endpoint, and idle Node.js worker in a TypeScript pnpm monorepo. Docker Compose packages these processes for local use. Test runs, data storage, APIs beyond health, worker coordination, and a hosted deployment remain unimplemented.
-
-## Direction
-
-Use a monorepo and begin with a modular application: a visual dashboard and application API coordinate a separate browser-test worker. The worker emits structured run evidence; the API stores and exposes it; the dashboard renders screens, transitions, failures, and run progress. Separate processes do not require distributed services or a queue broker in the first version.
-
-The system should distinguish a Testmania user from an account used to access the application under test. A project groups tests, runs, and environments. A screen map is derived from observed events: it must not present guessed transitions or unvisited screens as verified. Retain enough evidence to inspect the cause of a failure, subject to user-configurable privacy and retention.
-
-## Intended layout
-
-| Location | Intended responsibility |
+| Location | Responsibility |
 | --- | --- |
-| `apps/web/` | Dashboard and screen map. |
-| `apps/server/` | Application API, project configuration, and run coordination. |
-| `apps/worker/` | Browser and API test execution and evidence capture. |
-| `packages/` | Shared code only when a clear boundary warrants it. |
-| `docs/` | Product, architectural, and contributor guidance. |
-| `.agents/skills/` | Project-local optional agent skills and supporting files. |
+| `packages/core/` | Branded IDs, Zod boundary schemas, pure run lifecycle state machine (`transitionRun`), SSRF/URL policy guard, AES-256-GCM `SecretBox`, and per-run `ScopedRedactor`. |
+| `packages/browser/` | Playwright browser journey executor, standalone `APIRequestContext` runner, DOM-first discovery & WCAG/overflow auditor, `pngjs`/`pixelmatch` visual diff comparator, 3-viewport responsive capture, manual SSO session helper, and HTML/ZIP report exporters. |
+| `packages/ai/` | Optional AI adapters: official Sign in with ChatGPT OSS OAuth 2.0 PKCE + JWKS + streaming Responses API, OpenAI API, Anthropic Console API, OpenAI-compatible/local models (Ollama), prompt-injection-hardened NL scenario planner, and consent-gated advisory failure triage. |
+| `apps/server/` | Fastify REST + SSE API, SQLite `TestmaniaRepository` (WAL mode, versioned migrations, `owner_id` columns), local `FilesystemArtifactStore`, worker leasing/heartbeat/reaper coordination, and example workspace seeding. |
+| `apps/worker/` | Independent Playwright worker polling `apps/server` over HTTP with leased claims, heartbeats, cancellation polling, timeout enforcement, and idempotent event streaming. |
+| `apps/web/` | React 19 + Vite 8 + Tailwind CSS v4 dashboard, `@xyflow/react` live screen-flow map, visual baseline diff workbench, responsive design review with persisted annotations, and AI provider settings. |
+| `apps/example-app/` | Bundled "Pulseboard" target application with synthetic `admin`/`editor`/`viewer` accounts, auth/session expiry, CRUD REST API, and intentional visual/assertion regression toggles. |
+| `verification/run-lifecycle/` | Exhaustive BFS formal verifier running directly against `packages/core/src/state-machine.ts` plus companion TLA+ specification (`RunLifecycle.tla`). |
+| `docs/` | Product scope, architecture, ADRs (`docs/decisions/`), and primary-source research (`docs/research/`). |
+| `.agents/skills/` | Project-local optional agent skills, including `.agents/skills/verify-run-lifecycle/`. |
 
-The `apps/` directories contain the executable starter. The `packages/` directories contain orientation documents only; create shared packages when their behavior and boundaries are designed.
+## Key boundaries & seams
 
-## Deployment and storage
-
-The first target is local operation, with Docker Compose available for local self-hosting. The current starter stores no metadata or artifacts. Proposed defaults are SQLite and the local filesystem; when implemented, persist data across restarts, use explicit storage boundaries and migrations, and test any eventual move to PostgreSQL and object storage. A storage interface alone does not guarantee portability.
-
-Treat local configuration as private. Bind local services appropriately, separate the worker's permissions from the API, and design for test targets on the host as well as within Docker networks. Decide the supported host networking setup per platform when Docker is implemented.
-
-## Technology candidates
-
-TypeScript, pnpm workspaces, React, Vite, and Fastify are used by the starter. Playwright, React Flow, and SQLite remain candidates and are not installed. Laravel Go was considered as a beta backend alternative; this starter uses Fastify based on the project owner's selection.
-
-Record consequential decisions and their alternatives in `docs/decisions/` when accepted. Avoid building an elaborate plugin framework or distributed infrastructure before real requirements justify it.
+1. **Storage & artifact seams (`apps/server/src/storage/types.ts`)**: Business logic and HTTP routes depend on `TestmaniaRepository` and `ArtifactStore` rather than SQLite directly. Every top-level table stores `owner_id` (default `'local'`) to prepare for future multi-user PostgreSQL and object storage adapters (see [ADR 0001](decisions/0001-storage-and-worker-coordination.md)).
+2. **Worker coordination over HTTP**: `apps/worker` never opens the SQLite file directly. Runs progress through `packages/core`'s pure `transitionRun` state machine via leased claim/start/heartbeat/event/complete endpoints with `(run_id, seq)` idempotency and a stale-lease reaper for crash recovery.
+3. **Unified Playwright execution (`packages/browser`)**: Browser journeys, automated discovery, and standalone REST API checks share one Playwright runtime and encrypted `storageState` format (see [ADR 0002](decisions/0002-playwright-browser-and-api-execution.md)).
+4. **Explicit AI & privacy boundary (`packages/ai`)**: Deterministic runs make zero AI calls. External data transfer is opt-in per provider with explicit DOM and screenshot consent toggles and per-run secret redaction.
