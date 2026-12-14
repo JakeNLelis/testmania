@@ -1,23 +1,114 @@
-* { box-sizing: border-box; }
-:root { font-family: system-ui, sans-serif; color: #172c28; background: #f6f7f2; font-synthesis: none; }
-body { margin: 0; }
-header, footer { display: flex; justify-content: space-between; align-items: center; padding: 1.5rem clamp(1.25rem, 5vw, 5rem); }
-header { border-bottom: 1px solid #d8dfd8; }
-.brand { font-weight: 750; font-size: 1.3rem; letter-spacing: -0.05em; }
-.brand-dot { color: #d77146; }
-.version, footer { color: #536660; font-size: 0.875rem; }
-main { max-width: 920px; padding: clamp(4rem, 10vw, 8rem) 1.25rem; margin: auto; }
-.eyebrow { color: #56715e; font-size: 0.75rem; font-weight: 700; letter-spacing: .1em; }
-h1 { max-width: 750px; margin: 1rem 0; font-size: clamp(2.75rem, 7vw, 5.5rem); line-height: 1.02; letter-spacing: -.06em; }
-.intro { max-width: 610px; color: #425750; font-size: 1.125rem; line-height: 1.6; }
-.panel { display: flex; justify-content: space-between; align-items: center; gap: 1rem; margin-top: 4rem; padding: 1.5rem; background: #fff; border: 1px solid #d8dfd8; border-radius: .5rem; }
-h2 { margin: 0; font-size: 1rem; }
-.panel p, .next p { color: #536660; line-height: 1.5; }
-.panel p { margin: .4rem 0 0; }
-.panel .status { display: flex; align-items: center; gap: .5rem; color: #172c28; font-size: .9rem; white-space: nowrap; }
-.indicator { width: .55rem; height: .55rem; border-radius: 50%; background: #a37b37; }
-.indicator.online { background: #39845c; }.indicator.offline { background: #bb553c; }
-.next { margin-top: 3rem; max-width: 500px; }.next a { display: inline-block; color: #245e44; font-weight: 650; text-underline-offset: .2em; }
-a:focus-visible { outline: 3px solid #d77146; outline-offset: 4px; }
-footer { border-top: 1px solid #d8dfd8; }
-@media (max-width: 480px) { .version { display: none; } .panel { align-items: flex-start; flex-direction: column; } }
+@import "tailwindcss";
+@import "@xyflow/react/dist/style.css";
+
+:root {
+  --tm-canvas: #ebf0f5;
+  --tm-panel: #ffffff;
+  --tm-panel-soft: #e2eaf2;
+  --tm-rail: #0d1015;
+  --tm-rail-hover: #1c222d;
+  --tm-ink: #0c1118;
+  --tm-muted: #526275;
+  --tm-border: #d5e0eb;
+  --tm-pass: #0f7a4e;
+  --tm-pass-bg: #d9f3e7;
+  --tm-fail: #b42318;
+  --tm-fail-bg: #fee4e2;
+  --tm-warn: #9a5a00;
+  --tm-warn-bg: #fef0c7;
+  font-family: "Inter", "Plus Jakarta Sans", system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  color: var(--tm-ink);
+  background: var(--tm-canvas);
+  font-synthesis: none;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  min-block-size: 100dvh;
+  background: var(--tm-canvas);
+  color: var(--tm-ink);
+  line-height: 1.5;
+  -webkit-font-smoothing: antialiased;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Skip link for keyboard navigation */
+.skip-link {
+  position: absolute;
+  inset-block-start: -100px;
+  inset-inline-start: 1rem;
+  z-index: 100;
+  background: var(--tm-rail);
+  color: #ffffff;
+  padding: 0.65rem 1rem;
+  border-radius: 0.75rem;
+  font-weight: 600;
+  text-decoration: none;
+}
+
+.skip-link:focus-visible {
+  inset-block-start: 1rem;
+}
+
+:where(a, button, input, select, textarea, [tabindex]):focus-visible {
+  outline: 3px solid #0c1118;
+  outline-offset: 2px;
+}
+
+.dark-surface :where(a, button, input, select, textarea, [tabindex]):focus-visible {
+  outline-color: #ffffff;
+}
+
+/* Modern native <dialog> styling with scroll containment */
+dialog.tm-dialog {
+  padding: 0;
+  border: 1px solid var(--tm-border);
+  border-radius: 1.25rem;
+  background: var(--tm-panel);
+  color: var(--tm-ink);
+  max-inline-size: min(40rem, calc(100dvw - 2rem));
+  inline-size: 100%;
+  max-block-size: calc(100dvh - 3rem);
+  overflow: auto;
+  margin: auto;
+  box-shadow: 0 24px 60px rgba(12, 17, 24, 0.22);
+}
+
+dialog.tm-dialog:modal {
+  overscroll-behavior: contain;
+}
+
+dialog.tm-dialog::backdrop {
+  background: rgba(12, 17, 24, 0.48);
+  backdrop-filter: blur(3px);
+  overflow: hidden;
+  overscroll-behavior: contain;
+}
+
+/* 2D panning surface support */
+.tm-pan-surface {
+  scroll-axis-lock: none;
+  overscroll-behavior: contain;
+}
+
+/* Reduced motion preference */
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+
+/* React Flow polish */
+.react-flow__attribution {
+  display: none;
+}
