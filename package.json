@@ -4,7 +4,7 @@
   "packageManager": "pnpm@12.26.0",
   "engines": { "node": ">=24 <25" },
   "scripts": {
-    "dev": "concurrently -k -n server,web,worker -c blue,green,yellow \"pnpm --filter @testmania/server dev\" \"pnpm --filter @testmania/web dev\" \"pnpm --filter @testmania/worker dev\"",
+    "dev": "concurrently -k -n server,web,worker,example -c blue,green,yellow,magenta \"pnpm --filter @testmania/server dev\" \"pnpm --filter @testmania/web dev\" \"pnpm --filter @testmania/worker dev\" \"pnpm --filter @testmania/example-app dev\"",
     "build": "pnpm -r --if-present build",
     "typecheck": "pnpm -r --if-present typecheck",
     "test": "pnpm -r --if-present test"
