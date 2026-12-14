@@ -31,7 +31,11 @@ export function ProjectsView({
   const [accLoginUrl, setAccLoginUrl] = useState("/login");
   const [accUser, setAccUser] = useState("");
   const [accPass, setAccPass] = useState("");
+  const [accUsernameSelector, setAccUsernameSelector] = useState('input[name="email"], input[type="email"]');
+  const [accPasswordSelector, setAccPasswordSelector] = useState('input[name="password"], input[type="password"]');
+  const [accSubmitSelector, setAccSubmitSelector] = useState('button[type="submit"]');
   const [accCheckUrl, setAccCheckUrl] = useState("/api/auth/me");
+  const [accAuthCheckSelector, setAccAuthCheckSelector] = useState("");
   const [ssoJson, setSsoJson] = useState("");
 
   const handleCreateProject = async (e: React.FormEvent) => {
@@ -81,7 +85,11 @@ export function ProjectsView({
         loginUrl: accLoginUrl,
         username: accUser,
         password: accPass || undefined,
+        usernameSelector: accUsernameSelector.trim() || undefined,
+        passwordSelector: accPasswordSelector.trim() || undefined,
+        submitSelector: accSubmitSelector.trim() || undefined,
         authCheckUrl: accCheckUrl.trim() || null,
+        authCheckSelector: accAuthCheckSelector.trim() || null,
         reuseSession: true,
       });
       toast.success("Test account saved (credentials encrypted at rest)");
@@ -348,6 +356,46 @@ export function ProjectsView({
                 </Field>
                 <Field label="Password (encrypted at rest)" htmlFor="acc-pass">
                   <Input id="acc-pass" type="password" value={accPass} onChange={(e) => setAccPass(e.target.value)} required />
+                </Field>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <Field label="Username Selector" htmlFor="acc-username-selector">
+                  <Input
+                    id="acc-username-selector"
+                    value={accUsernameSelector}
+                    onChange={(e) => setAccUsernameSelector(e.target.value)}
+                    placeholder='input[name="email"], input[type="email"]'
+                    className="font-mono text-xs"
+                  />
+                </Field>
+                <Field label="Password Selector" htmlFor="acc-password-selector">
+                  <Input
+                    id="acc-password-selector"
+                    value={accPasswordSelector}
+                    onChange={(e) => setAccPasswordSelector(e.target.value)}
+                    placeholder='input[name="password"], input[type="password"]'
+                    className="font-mono text-xs"
+                  />
+                </Field>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <Field label="Submit Button Selector" htmlFor="acc-submit-selector">
+                  <Input
+                    id="acc-submit-selector"
+                    value={accSubmitSelector}
+                    onChange={(e) => setAccSubmitSelector(e.target.value)}
+                    placeholder='button[type="submit"]'
+                    className="font-mono text-xs"
+                  />
+                </Field>
+                <Field label="Auth Check Selector (optional)" htmlFor="acc-check-selector">
+                  <Input
+                    id="acc-check-selector"
+                    value={accAuthCheckSelector}
+                    onChange={(e) => setAccAuthCheckSelector(e.target.value)}
+                    placeholder='[data-testid="user-session"]'
+                    className="font-mono text-xs"
+                  />
                 </Field>
               </div>
             </>

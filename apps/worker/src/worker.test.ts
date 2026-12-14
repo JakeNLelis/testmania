@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import http from "node:http";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -94,6 +95,129 @@ test("worker executes real passing, failing, API, and discovery runs end-to-end 
   } finally {
     await serverApp.close();
     await exampleApp.close();
+    rmSync(dataDir, { recursive: true, force: true });
+  }
+});
+
+test("custom non-default login selectors authenticate end-to-end via server and worker", async () => {
+  const dataDir = mkdtempSync(join(tmpdir(), "tm-e2e-selectors-"));
+  const { app: serverApp } = createApp({ dataDir, logger: false, reaperIntervalMs: 0 });
+  const customApp = http.createServer((req, res) => {
+    const url = req.url ?? "/";
+    if (url === "/signin") {
+      res.writeHead(200, { "content-type": "text/html" });
+      res.end(`<!doctype html><html><body>
+        <form onsubmit="event.preventDefault(); const u=document.querySelector('input[name=user_handle]').value; const p=document.querySelector('input[name=passcode]').value; if(u==='custom_user' && p==='CustomPass!99'){ document.cookie='custom_sid=ok; path=/'; location.href='/home'; }">
+          <input name="user_handle" type="text" />
+          <input name="passcode" type="password" />
+          <button id="custom-login-btn" type="submit">Enter</button>
+        </form>
+      </body></html>`);
+      return;
+    }
+    if (url === "/home") {
+      const authed = (req.headers.cookie ?? "").includes("custom_sid=ok");
+      res.writeHead(authed ? 200 : 401, { "content-type": "text/html" });
+      res.end(authed ? `<!doctype html><html><body><div data-auth="ok">Welcome</div></body></html>` : "Unauthorized");
+      return;
+    }
+    res.writeHead(404);
+    res.end("not found");
+  });
+
+  try {
+    await new Promise<void>((resolve) => customApp.listen(0, "127.0.0.1", resolve));
+    const addr = customApp.address();
+    assert.ok(addr && typeof addr === "object");
+    const customUrl = `http://127.0.0.1:${addr.port}`;
+    const serverUrl = await serverApp.listen({ port: 0, host: "127.0.0.1" });
+
+    const projRes = await fetch(`${serverUrl}/api/projects`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ name: "Custom Selectors App", description: "Selector E2E" }),
+    });
+    assert.equal(projRes.status, 201);
+    const { project } = (await projRes.json()) as { project: { id: string } };
+
+    const envRes = await fetch(`${serverUrl}/api/projects/${project.id}/environments`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ name: "Custom Target", baseUrl: customUrl, allowLocalTargets: true }),
+    });
+    assert.equal(envRes.status, 201);
+    const { environment } = (await envRes.json()) as { environment: { id: string } };
+
+    const accRes = await fetch(`${serverUrl}/api/projects/${project.id}/accounts`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        name: "Custom Form User",
+        role: "member",
+        loginMode: "form",
+        loginUrl: "/signin",
+        username: "custom_user",
+        password: "CustomPass!99",
+        usernameSelector: 'input[name="user_handle"]',
+        passwordSelector: 'input[name="passcode"]',
+        submitSelector: "#custom-login-btn",
+        authCheckUrl: null,
+        authCheckSelector: '[data-auth="ok"]',
+        reuseSession: true,
+      }),
+    });
+    assert.equal(accRes.status, 201);
+    const { account } = (await accRes.json()) as { account: { id: string; usernameSelector: string; submitSelector: string } };
+    assert.equal(account.usernameSelector, 'input[name="user_handle"]');
+    assert.equal(account.submitSelector, "#custom-login-btn");
+
+    const suiteRes = await fetch(`${serverUrl}/api/projects/${project.id}/suites`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ name: "Auth Suite" }),
+    });
+    assert.equal(suiteRes.status, 201);
+    const { suite } = (await suiteRes.json()) as { suite: { id: string } };
+
+    const scnRes = await fetch(`${serverUrl}/api/suites/${suite.id}/scenarios`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        name: "Verify custom auth",
+        kind: "browser",
+        accountId: account.id,
+        browserSteps: [
+          { kind: "goto", pathOrUrl: "/home", captureScreen: false },
+          { kind: "assertVisible", selector: '[data-auth="ok"]' },
+        ],
+      }),
+    });
+    assert.equal(scnRes.status, 201);
+    const { scenario } = (await scnRes.json()) as { scenario: { id: string } };
+
+    const runRes = await fetch(`${serverUrl}/api/runs`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        projectId: project.id,
+        scenarioId: scenario.id,
+        environmentId: environment.id,
+        accountId: account.id,
+      }),
+    });
+    assert.equal(runRes.status, 201);
+    const { run } = (await runRes.json()) as { run: { id: string } };
+
+    const worker = new TestmaniaWorker({ apiUrl: serverUrl, workerId: "e2e-selector-worker" });
+    assert.equal(await worker.processOne(), true);
+
+    const detail = (await (await fetch(`${serverUrl}/api/runs/${run.id}`)).json()) as {
+      run: { status: string; errorMessage: string | null };
+    };
+    assert.equal(detail.run.status, "passed", detail.run.errorMessage ?? "");
+  } finally {
+    await serverApp.close();
+    await new Promise<void>((resolve) => customApp.close(() => resolve()));
     rmSync(dataDir, { recursive: true, force: true });
   }
 });
