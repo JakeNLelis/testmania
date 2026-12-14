@@ -1,14 +1,23 @@
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, win32 } from "node:path";
 import { test } from "node:test";
 import { createId } from "@testmania/core";
 import { createApp } from "./app.js";
+import { isContainedPath } from "./storage/fs-artifact-store.js";
 
 function tempDir(prefix: string): string {
   return mkdtempSync(join(tmpdir(), prefix));
 }
+
+test("isContainedPath handles Windows backslash paths and blocks traversal", () => {
+  const winRoot = "C:\\Users\\tester\\testmania\\.testmania\\artifacts";
+  const validWinTarget = win32.resolve(winRoot, "art_1234567890abcdef");
+  const traversalWinTarget = win32.resolve(winRoot, "..", "secret.key");
+  assert.equal(isContainedPath(winRoot, validWinTarget, win32), true);
+  assert.equal(isContainedPath(winRoot, traversalWinTarget, win32), false);
+});
 
 test("health endpoint reports the API is running with sqlite storage", async () => {
   const dataDir = tempDir("tm-health-");
