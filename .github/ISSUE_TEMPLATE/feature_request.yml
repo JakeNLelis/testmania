@@ -9,9 +9,27 @@ body:
     validations:
       required: true
   - type: textarea
-    id: proposal
+    id: expected
     attributes:
-      label: Proposed behavior
-      description: Describe the outcome and any alternatives you have considered.
+      label: Expected behavior
+      description: Describe the feature and how it would help.
     validations:
       required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: Actual behavior with screenshots
+      description: Describe the current behavior and add sanitized screenshots if applicable.
+    validations:
+      required: true
+  - type: dropdown
+    id: willing-to-submit-pr
+    attributes:
+      label: Are you willing to submit a PR?
+      description: This is optional; maintainers can help guide contributions.
+      options: ["Yes", "No", "I'd like guidance"]
+  - type: textarea
+    id: additional-context
+    attributes:
+      label: Additional context
+      description: Share alternatives or other useful details.

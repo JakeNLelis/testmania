@@ -4,7 +4,7 @@ Read the root README and the documents relevant to the task before changing this
 
 ## Current state
 
-This repository is an early-stage foundation. Product capabilities, folders, deployment, and technology choices marked proposed in the docs are not implemented. Do not invent commands, working integrations, metrics, approvals, or test results. Preserve unrelated work and inspect Git status before editing.
+This repository is an early-stage starter. The dashboard, health endpoint, and idle worker run locally; browser testing, AI integration, persistence, and product capabilities marked proposed in the docs are not implemented. Do not invent working integrations, metrics, approvals, or test results. Preserve unrelated work and inspect Git status before editing.
 
 ## Working rules
 

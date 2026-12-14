@@ -1,3 +1,3 @@
 # Test worker
 
-Reserved for the proposed browser and API test execution process. No worker or browser runner has been implemented.
+Node.js worker process starter. It stays idle until stopped; browser and API test execution are not implemented. See the [setup guide](../../README.md#run-locally).

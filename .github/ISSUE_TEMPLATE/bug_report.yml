@@ -3,21 +3,40 @@ description: Report a reproducible problem.
 labels: [bug]
 body:
   - type: textarea
-    id: problem
+    id: description
     attributes:
-      label: What happened?
-      description: Describe the actual and expected behavior.
+      label: Description
+      description: Describe the problem and include your environment details.
     validations:
       required: true
   - type: textarea
     id: reproduction
     attributes:
-      label: How can we reproduce it?
-      description: Include steps and any relevant environment details. Remove secrets and private data.
+      label: Reproduction steps
+      description: Explain how to reproduce the problem. Remove secrets and private data.
     validations:
       required: true
   - type: textarea
-    id: evidence
+    id: expected
     attributes:
-      label: Evidence
-      description: Add sanitized logs or screenshots if they help explain the issue.
+      label: Expected behavior
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: Actual behavior with screenshots
+      description: Describe what happened and add sanitized screenshots if applicable.
+    validations:
+      required: true
+  - type: dropdown
+    id: willing-to-submit-pr
+    attributes:
+      label: Are you willing to submit a PR?
+      description: This is optional; maintainers can help guide contributions.
+      options: ["Yes", "No", "I'd like guidance"]
+  - type: textarea
+    id: additional-context
+    attributes:
+      label: Additional context
+      description: Share sanitized logs or other useful details.

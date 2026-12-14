@@ -1,0 +1,25 @@
+services:
+  server:
+    build:
+      context: .
+      target: server
+    init: true
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:43123/api/health').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+  worker:
+    build:
+      context: .
+      target: worker
+    init: true
+  web:
+    build:
+      context: .
+      target: web
+    ports:
+      - "127.0.0.1:${TESTMANIA_WEB_PORT:-48173}:80"
+    depends_on:
+      server:
+        condition: service_healthy

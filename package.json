@@ -1,0 +1,13 @@
+{
+  "name": "testmania",
+  "private": true,
+  "packageManager": "pnpm@12.26.0",
+  "engines": { "node": ">=24 <25" },
+  "scripts": {
+    "dev": "concurrently -k -n server,web,worker -c blue,green,yellow \"pnpm --filter @testmania/server dev\" \"pnpm --filter @testmania/web dev\" \"pnpm --filter @testmania/worker dev\"",
+    "build": "pnpm -r --if-present build",
+    "typecheck": "pnpm -r --if-present typecheck",
+    "test": "pnpm -r --if-present test"
+  },
+  "devDependencies": { "concurrently": "10.1.0", "typescript": "7.0.2" }
+}
