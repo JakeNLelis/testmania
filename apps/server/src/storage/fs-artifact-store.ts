@@ -1,8 +1,17 @@
 import { createHash } from "node:crypto";
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
-import { join, resolve } from "node:path";
+import { isAbsolute, relative, resolve } from "node:path";
 import { type ArtifactId, isSafeId } from "@testmania/core";
 import type { ArtifactStore } from "./types.js";
+
+export function isContainedPath(
+  rootDir: string,
+  targetPath: string,
+  pathApi: Pick<typeof import("node:path"), "relative" | "isAbsolute"> = { relative, isAbsolute },
+): boolean {
+  const rel = pathApi.relative(rootDir, targetPath);
+  return rel === "" || (!rel.startsWith("..") && !pathApi.isAbsolute(rel));
+}
 
 export class FilesystemArtifactStore implements ArtifactStore {
   private readonly rootDir: string;
@@ -16,7 +25,7 @@ export class FilesystemArtifactStore implements ArtifactStore {
       throw new Error(`Unsafe artifact ID "${artifactId}"`);
     }
     const target = resolve(this.rootDir, artifactId);
-    if (!target.startsWith(`${this.rootDir}/`) && target !== this.rootDir) {
+    if (!isContainedPath(this.rootDir, target)) {
       throw new Error("Artifact path traversal detected");
     }
     return target;

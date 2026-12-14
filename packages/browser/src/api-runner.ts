@@ -5,12 +5,14 @@ import {
   type RunEventPayload,
   type Scenario,
   ScopedRedactor,
+  type UrlPolicy,
   resolveTargetUrl,
 } from "@testmania/core";
+import { fetchWithRedirectPolicy } from "./url-guard.js";
 
 export interface ApiRunCallbacks {
   emit: (payload: RunEventPayload) => Promise<void>;
-  signal: AbortSignal;
+  signal?: AbortSignal;
 }
 
 export interface ApiRunResult {
@@ -95,7 +97,8 @@ function evaluateApiAssertion(
 
 /**
  * Standalone backend/API scenario executor backed by Playwright APIRequestContext.
- * Supports shared browser storageState cookies when requested, without launching a browser window.
+ * Never falls back to anonymous requests when `useAccountSession` is true, enforces
+ * URL/DNS/redirect destination policy on every hop, and redacts all emitted/persisted failures.
  */
 export async function runApiScenario(params: {
   scenario: Scenario;
@@ -105,6 +108,31 @@ export async function runApiScenario(params: {
   callbacks: ApiRunCallbacks;
 }): Promise<ApiRunResult> {
   const { scenario, environment, storageStateJson, redactor, callbacks } = params;
+
+  for (const [k, v] of Object.entries(environment.defaultHeaders)) {
+    if (/authorization|cookie|token|secret|key/i.test(k)) {
+      redactor.addSecret(v);
+    }
+  }
+  for (const step of scenario.apiSteps) {
+    for (const [k, v] of Object.entries(step.headers ?? {})) {
+      if (/authorization|cookie|token|secret|key/i.test(k)) {
+        redactor.addSecret(v);
+      }
+    }
+  }
+
+  const policy: UrlPolicy = {
+    allowLocalTargets: environment.allowLocalTargets,
+    allowedHosts: environment.allowedOrigins.map((o) => {
+      try {
+        return new URL(o).host;
+      } catch {
+        return o;
+      }
+    }),
+  };
+
   const anonContext = await playwrightRequest.newContext({
     baseURL: environment.baseUrl,
     extraHTTPHeaders: environment.defaultHeaders,
@@ -122,7 +150,7 @@ export async function runApiScenario(params: {
 
   try {
     for (let i = 0; i < scenario.apiSteps.length; i += 1) {
-      if (callbacks.signal.aborted) {
+      if (callbacks.signal?.aborted) {
         return { outcome: "canceled", summary: "API run canceled", errorMessage: null };
       }
       const step = scenario.apiSteps[i]!;
@@ -133,31 +161,49 @@ export async function runApiScenario(params: {
         stepKind: `api:${step.method}`,
       });
 
-      const resolved = resolveTargetUrl(environment.baseUrl, step.pathOrUrl, {
-        allowLocalTargets: environment.allowLocalTargets,
-      });
-      if (!resolved.ok) {
+      if (step.useAccountSession && !authContext) {
+        const msg = `Authentication required for API step "${step.name}", but no valid account session is available`;
         failedCount += 1;
-        firstError ??= resolved.reason;
+        firstError ??= msg;
         await callbacks.emit({
           kind: "step_completed",
           stepIndex: i,
           label: step.name,
           status: "failed",
           durationMs: 0,
-          error: resolved.reason,
+          error: msg,
         });
         continue;
       }
 
-      const ctx = step.useAccountSession ? authContext ?? anonContext : anonContext;
+      const resolved = resolveTargetUrl(environment.baseUrl, step.pathOrUrl, policy);
+      if (!resolved.ok) {
+        const safeReason = redactor.redactText(resolved.reason);
+        failedCount += 1;
+        firstError ??= safeReason;
+        await callbacks.emit({
+          kind: "step_completed",
+          stepIndex: i,
+          label: step.name,
+          status: "failed",
+          durationMs: 0,
+          error: safeReason,
+        });
+        continue;
+      }
+
+      const ctx = step.useAccountSession ? authContext! : anonContext;
       const startedAt = Date.now();
       try {
-        const res = await ctx.fetch(resolved.normalizedUrl, {
+        const { response: res, finalUrl } = await fetchWithRedirectPolicy({
+          context: ctx,
+          url: resolved.normalizedUrl,
           method: step.method,
           headers: step.headers,
           data: step.body,
           timeout: Math.min(scenario.timeoutMs, 30_000),
+          policy,
+          signal: callbacks.signal,
         });
         const durationMs = Date.now() - startedAt;
         const text = await res.text();
@@ -169,11 +215,17 @@ export async function runApiScenario(params: {
         }
 
         const headers = res.headers();
+        for (const [hk, hv] of Object.entries(headers)) {
+          if (/set-cookie|authorization|x-api-key|token|secret/i.test(hk)) {
+            redactor.addSecret(hv);
+          }
+        }
+
         await callbacks.emit({
           kind: "network_observed",
           stepIndex: i,
           method: step.method,
-          url: redactor.redactText(resolved.normalizedUrl),
+          url: redactor.redactText(finalUrl),
           status: res.status(),
           durationMs,
           responsePreview: redactor.redactText(text.slice(0, 400)),
@@ -188,17 +240,21 @@ export async function runApiScenario(params: {
             json,
             durationMs,
           });
+          const safeExpected = redactor.redactText(check.expected);
+          const safeActual = redactor.redactText(check.actual);
+          const safeDesc = redactor.redactText(check.description);
+
           await callbacks.emit({
             kind: "assertion_result",
             stepIndex: i,
-            description: check.description,
+            description: safeDesc,
             passed: check.passed,
-            expected: redactor.redactText(check.expected),
-            actual: redactor.redactText(check.actual),
+            expected: safeExpected,
+            actual: safeActual,
           });
           if (!check.passed) {
             stepFailed = true;
-            stepError ??= `${check.description}: expected ${check.expected}, got ${check.actual}`;
+            stepError ??= `${safeDesc}: expected ${safeExpected}, got ${safeActual}`;
           }
         }
 
@@ -215,6 +271,17 @@ export async function runApiScenario(params: {
           error: stepError,
         });
       } catch (error) {
+        if (callbacks.signal?.aborted) {
+          await callbacks.emit({
+            kind: "step_completed",
+            stepIndex: i,
+            label: step.name,
+            status: "failed",
+            durationMs: Date.now() - startedAt,
+            error: "Run canceled",
+          });
+          return { outcome: "canceled", summary: "API run canceled", errorMessage: null };
+        }
         const durationMs = Date.now() - startedAt;
         const message = redactor.redactText(error instanceof Error ? error.message : String(error));
         failedCount += 1;
@@ -236,7 +303,7 @@ export async function runApiScenario(params: {
         failedCount === 0
           ? `All ${scenario.apiSteps.length} API step(s) passed`
           : `${failedCount} of ${scenario.apiSteps.length} API step(s) failed`,
-      errorMessage: firstError,
+      errorMessage: firstError ? redactor.redactText(firstError) : null,
     };
   } finally {
     await anonContext.dispose();

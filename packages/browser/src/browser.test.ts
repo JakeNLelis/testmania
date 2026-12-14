@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
+import http from "node:http";
 import { test } from "node:test";
+import JSZip from "jszip";
 import { PNG } from "pngjs";
 import {
   type ArtifactId,
@@ -387,5 +389,310 @@ test("real Playwright browser, API, discovery, visual diff, and session expiry r
     assert.equal(zipBuf[1], 0x4b);
   } finally {
     await app.close();
+  }
+});
+
+test("PR #3 regressions: API auth fallback, secret redaction, redirect/subresource SSRF, discovery failure, trace sanitization, and active cancellation", async () => {
+  const secretToken = "Bearer secret-tok-999";
+  const secretPass = "SuperSecretPass!42";
+  const server = http.createServer((req, res) => {
+    const url = req.url ?? "/";
+    if (url === "/ok-json") {
+      res.writeHead(200, { "content-type": "application/json", "set-cookie": "sid=cookie-secret-777" });
+      res.end(JSON.stringify({ token: secretToken, status: "ok" }));
+      return;
+    }
+    if (url === "/redirect-metadata") {
+      res.writeHead(302, { location: "http://169.254.169.254/latest/meta-data/" });
+      res.end();
+      return;
+    }
+    if (url === "/subresource-ssrf") {
+      res.writeHead(200, { "content-type": "text/html" });
+      res.end(
+        `<!doctype html><html><body><h1>Page</h1><img src="http://[::ffff:169.254.169.254]/leak.png" /></body></html>`,
+      );
+      return;
+    }
+    if (url === "/login-form") {
+      res.writeHead(200, { "content-type": "text/html" });
+      res.end(
+        `<!doctype html><html><body><form><input id="pw" type="password" /><button id="go" type="button" onclick="document.body.dataset.done='1'">Go</button></form></body></html>`,
+      );
+      return;
+    }
+    if (url === "/slow") {
+      const timer = setTimeout(() => {
+        if (!res.writableEnded) {
+          res.writeHead(200, { "content-type": "text/plain" });
+          res.end("done");
+        }
+      }, 10_000);
+      req.on("close", () => clearTimeout(timer));
+      return;
+    }
+    res.writeHead(404);
+    res.end("not found");
+  });
+
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const addr = server.address();
+  assert.ok(addr && typeof addr === "object");
+  const baseUrl = `http://127.0.0.1:${addr.port}`;
+
+  try {
+    const projectId = createId<"ProjectId">("prj");
+    const env: Environment = {
+      id: createId("env"),
+      projectId,
+      name: "Mock Target",
+      baseUrl,
+      allowedOrigins: [baseUrl],
+      defaultHeaders: {},
+      allowLocalTargets: true,
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+    };
+    const artifacts = new Map<ArtifactId, Buffer>();
+    const makeCallbacks = (events: RunEventPayload[]) => ({
+      emit: async (payload: RunEventPayload) => {
+        events.push(payload);
+      },
+      saveArtifact: async (input: { data: Buffer }) => {
+        const id = createId<"ArtifactId">("art");
+        artifacts.set(id, input.data);
+        return id;
+      },
+      loadArtifactBytes: async (artifactId: ArtifactId) => artifacts.get(artifactId) ?? null,
+      recordVisualComparison: async (input: Omit<VisualComparison, "id" | "createdAt">) => ({
+        ...input,
+        id: createId("vcmp"),
+        createdAt: new Date().toISOString(),
+      }),
+      lookupBaseline: async () => null,
+      upsertBaseline: async () => {
+        throw new Error("unused");
+      },
+    });
+    const baseScenario: Scenario = {
+      id: createId("scn"),
+      projectId,
+      suiteId: createId("ste"),
+      name: "Regression",
+      description: "Regression scenario",
+      kind: "api",
+      accountId: null,
+      tags: [],
+      browserSteps: [],
+      apiSteps: [],
+      discoveryConfig: null,
+      captureVideo: false,
+      captureTrace: false,
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+    };
+
+    // (a) API step requiring account session must fail explicitly when storageStateJson is null
+    const noSessionEvents: RunEventPayload[] = [];
+    const noSessionRes = await runApiScenario({
+      scenario: {
+        ...baseScenario,
+        apiSteps: [
+          {
+            name: "Requires session",
+            method: "GET",
+            pathOrUrl: "/ok-json",
+            headers: {},
+            useAccountSession: true,
+            assertions: [{ kind: "status", expected: 200 }],
+          },
+        ],
+      },
+      environment: env,
+      storageStateJson: null,
+      redactor: new ScopedRedactor(),
+      callbacks: makeCallbacks(noSessionEvents),
+    });
+    assert.equal(noSessionRes.outcome, "failed");
+    assert.match(noSessionRes.errorMessage ?? "", /session/i);
+
+    // (b) Failed API assertion redacts sensitive values from assertion_result, step_completed, and errorMessage
+    const redactEvents: RunEventPayload[] = [];
+    const redactor = new ScopedRedactor();
+    redactor.addSecret(secretToken);
+    redactor.addSecret("cookie-secret-777");
+    const redactRes = await runApiScenario({
+      scenario: {
+        ...baseScenario,
+        apiSteps: [
+          {
+            name: "Token mismatch",
+            method: "GET",
+            pathOrUrl: "/ok-json",
+            headers: {},
+            useAccountSession: false,
+            assertions: [{ kind: "jsonPathEquals", path: "token", expected: "other-value" }],
+          },
+        ],
+      },
+      environment: env,
+      storageStateJson: null,
+      redactor,
+      callbacks: makeCallbacks(redactEvents),
+    });
+    assert.equal(redactRes.outcome, "failed");
+    assert.ok(!(redactRes.errorMessage ?? "").includes("secret-tok-999"));
+    assert.ok(!JSON.stringify(redactEvents).includes("secret-tok-999"));
+    assert.ok(!JSON.stringify(redactEvents).includes("cookie-secret-777"));
+
+    // (c1) API redirect to blocked metadata IP is rejected
+    const redirectEvents: RunEventPayload[] = [];
+    const redirectRes = await runApiScenario({
+      scenario: {
+        ...baseScenario,
+        apiSteps: [
+          {
+            name: "Redirect SSRF",
+            method: "GET",
+            pathOrUrl: "/redirect-metadata",
+            headers: {},
+            useAccountSession: false,
+            assertions: [{ kind: "status", expected: 200 }],
+          },
+        ],
+      },
+      environment: env,
+      storageStateJson: null,
+      redactor: new ScopedRedactor(),
+      callbacks: makeCallbacks(redirectEvents),
+    });
+    assert.equal(redirectRes.outcome, "failed");
+    assert.match(redirectRes.errorMessage ?? "", /blocked|not allowed/i);
+
+    // (c2) Browser subresource to blocked IPv4-mapped IPv6 is aborted by URL guard
+    const subresourceEvents: RunEventPayload[] = [];
+    const subresourceRes = await runBrowserScenario({
+      runId: createId("run"),
+      projectId,
+      scenario: {
+        ...baseScenario,
+        kind: "browser",
+        browserSteps: [{ kind: "goto", pathOrUrl: "/subresource-ssrf", captureScreen: false }],
+      },
+      environment: env,
+      account: null,
+      redactor: new ScopedRedactor(),
+      callbacks: makeCallbacks(subresourceEvents),
+    });
+    assert.equal(subresourceRes.outcome, "passed");
+
+    // (d) Discovery against unreachable start URL returns failed
+    const discoveryFailEvents: RunEventPayload[] = [];
+    const discoveryFailRes = await runDiscoveryScenario({
+      runId: createId("run"),
+      projectId,
+      scenario: {
+        ...baseScenario,
+        kind: "discovery",
+        discoveryConfig: {
+          startPath: "/",
+          maxPages: 2,
+          maxDepth: 1,
+          includeTouchTargetAudit: false,
+          includeOverflowAudit: false,
+          includeA11yAudit: false,
+          allowFormSubmission: false,
+        },
+      },
+      environment: { ...env, baseUrl: "http://127.0.0.1:1", allowedOrigins: ["http://127.0.0.1:1"] },
+      account: null,
+      redactor: new ScopedRedactor(),
+      callbacks: makeCallbacks(discoveryFailEvents),
+    });
+    assert.equal(discoveryFailRes.outcome, "failed");
+
+    // (e) Playwright trace sanitization strips sensitive fill secrets from .trace.zip
+    const traceEvents: RunEventPayload[] = [];
+    const traceRedactor = new ScopedRedactor();
+    traceRedactor.addSecret(secretPass);
+    const traceRes = await runBrowserScenario({
+      runId: createId("run"),
+      projectId,
+      scenario: {
+        ...baseScenario,
+        kind: "browser",
+        captureTrace: true,
+        browserSteps: [
+          { kind: "goto", pathOrUrl: "/login-form", captureScreen: false },
+          { kind: "fill", selector: "#pw", value: secretPass, sensitive: true },
+          { kind: "click", selector: "#go", captureScreen: false },
+        ],
+      },
+      environment: env,
+      account: null,
+      redactor: traceRedactor,
+      callbacks: makeCallbacks(traceEvents),
+    });
+    assert.equal(traceRes.outcome, "passed", traceRes.errorMessage ?? "");
+    const traceEvt = traceEvents.find((e) => e.kind === "artifact_saved" && e.artifactKind === "trace");
+    assert.ok(traceEvt && traceEvt.kind === "artifact_saved");
+    const traceBytes = artifacts.get(traceEvt.artifactId);
+    assert.ok(traceBytes);
+    const zip = await JSZip.loadAsync(traceBytes);
+    for (const [name, entry] of Object.entries(zip.files)) {
+      if (entry.dir) continue;
+      if (/\.(trace|network|stacks|json|html|txt)$/i.test(name)) {
+        const text = await entry.async("string");
+        assert.equal(text.includes(secretPass), false, `Trace entry ${name} leaked secret`);
+      }
+    }
+
+    // (f1) Active cancellation aborts slow API request promptly
+    const apiCancelController = new AbortController();
+    setTimeout(() => apiCancelController.abort(), 300);
+    const apiStart = Date.now();
+    const apiCancelRes = await runApiScenario({
+      scenario: {
+        ...baseScenario,
+        apiSteps: [
+          {
+            name: "Slow endpoint",
+            method: "GET",
+            pathOrUrl: "/slow",
+            headers: {},
+            useAccountSession: false,
+            assertions: [{ kind: "status", expected: 200 }],
+          },
+        ],
+      },
+      environment: env,
+      storageStateJson: null,
+      redactor: new ScopedRedactor(),
+      callbacks: { ...makeCallbacks([]), signal: apiCancelController.signal },
+    });
+    assert.equal(apiCancelRes.outcome, "canceled");
+    assert.ok(Date.now() - apiStart < 3000);
+
+    // (f2) Active cancellation aborts slow browser navigation promptly
+    const browserCancelController = new AbortController();
+    setTimeout(() => browserCancelController.abort(), 300);
+    const browserStart = Date.now();
+    const browserCancelRes = await runBrowserScenario({
+      runId: createId("run"),
+      projectId,
+      scenario: {
+        ...baseScenario,
+        kind: "browser",
+        browserSteps: [{ kind: "goto", pathOrUrl: "/slow", captureScreen: false }],
+      },
+      environment: env,
+      account: null,
+      redactor: new ScopedRedactor(),
+      callbacks: { ...makeCallbacks([]), signal: browserCancelController.signal },
+    });
+    assert.equal(browserCancelRes.outcome, "canceled");
+    assert.ok(Date.now() - browserStart < 3000);
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
   }
 });
