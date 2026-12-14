@@ -13,7 +13,7 @@ This project-local verification skill checks that Testmania's run execution stat
 - **Verification artifacts:**
   - Direct executable exhaustive BFS model checker: `verification/run-lifecycle/verify-run-lifecycle.ts` (runs directly against the compiled TypeScript implementation with zero hand-translation drift)
   - Companion TLA+ specification for TLC / `/statechart`: `verification/run-lifecycle/RunLifecycle.tla` and `verification/run-lifecycle/RunLifecycle.cfg`
-- **Last confirmed sync commit:** `bb02696` (update this commit hash only after confirming the checker and TLA+ model still describe `packages/core/src/state-machine.ts` and `sqlite-repository.ts`)
+- **Last confirmed sync commit:** `2c3fabc` (update this commit hash only after confirming the checker and TLA+ model still describe `packages/core/src/state-machine.ts` and `sqlite-repository.ts`)
 
 ## Checked Invariants (Plain English)
 

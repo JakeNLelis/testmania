@@ -221,3 +221,59 @@ test("custom non-default login selectors authenticate end-to-end via server and 
     rmSync(dataDir, { recursive: true, force: true });
   }
 });
+
+test("worker claims and completes 3-viewport design review capture without server Chromium", async () => {
+  const dataDir = mkdtempSync(join(tmpdir(), "tm-e2e-capture-"));
+  const exampleApp = createExampleApp();
+  const { app: serverApp } = createApp({ dataDir, logger: false, reaperIntervalMs: 0 });
+  try {
+    const exampleUrl = await exampleApp.listen({ port: 0, host: "127.0.0.1" });
+    const serverUrl = await serverApp.listen({ port: 0, host: "127.0.0.1" });
+
+    const seedRes = await fetch(`${serverUrl}/api/seed-example`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ exampleBaseUrl: exampleUrl }),
+    });
+    assert.equal(seedRes.status, 200);
+    const seed = (await seedRes.json()) as { project: { id: string } };
+
+    const reviewRes = await fetch(`${serverUrl}/api/projects/${seed.project.id}/reviews`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ title: "Worker Capture Check", targetUrl: `${exampleUrl}/` }),
+    });
+    assert.equal(reviewRes.status, 201);
+    const { review } = (await reviewRes.json()) as { review: { id: string } };
+
+    const worker = new TestmaniaWorker({ apiUrl: serverUrl, workerId: "e2e-capture-worker" });
+    const captureReq = fetch(`${serverUrl}/api/reviews/${review.id}/capture`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({}),
+    });
+
+    // Poll worker until it claims and completes the queued capture job
+    let processed = false;
+    for (let i = 0; i < 20 && !processed; i += 1) {
+      processed = await worker.processOne();
+      if (!processed) await new Promise((r) => setTimeout(r, 50));
+    }
+    assert.equal(processed, true);
+
+    const capRes = await captureReq;
+    assert.equal(capRes.status, 200);
+    const capBody = (await capRes.json()) as {
+      review: { snapshots: Array<{ preset: string; artifactId: string }> };
+    };
+    assert.equal(capBody.review.snapshots.length, 3);
+    assert.deepEqual(
+      capBody.review.snapshots.map((s) => s.preset).sort(),
+      ["desktop", "mobile", "tablet"],
+    );
+  } finally {
+    await serverApp.close();
+    await exampleApp.close();
+    rmSync(dataDir, { recursive: true, force: true });
+  }
+});

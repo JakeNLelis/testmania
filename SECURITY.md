@@ -14,12 +14,12 @@ Please do not publish credentials, browser session files, private screenshots, t
   - Local OpenAI-compatible servers (e.g. Ollama) keep prompts on the local machine.
   - Hosted AI providers (OpenAI API, Anthropic Console API, Sign in with ChatGPT) receive data only when the user explicitly triggers an AI action; DOM summaries and screenshots require explicit per-provider opt-in toggles.
   - Anthropic integration accepts standard Console API keys only and rejects Claude subscription session/OAuth tokens.
-  - Sign in with ChatGPT uses OpenAI's official open-source loopback OAuth 2.0 PKCE flow (`127.0.0.1/auth/callback`), JWKS ID-token verification, `0600` host ID storage, and `store: false` on Responses API requests.
+  - Sign in with ChatGPT uses OpenAI's official open-source loopback OAuth 2.0 PKCE flow (`127.0.0.1/auth/callback`, proxied via `web` in Docker Compose when `TESTMANIA_CHATGPT_REDIRECT_URI` is set), JWKS ID-token verification, platform-restricted host ID/keyfile storage (`0600` on POSIX, `icacls` user-only ACL on Windows), and `store: false` on Responses API requests.
   - Figma frame imports send the user's PAT directly to the local server for that request and never persist it in browser `localStorage`.
 - **Isolated browser contexts & SSO policy**: Every run uses a fresh Playwright `BrowserContext`. Manual SSO session capture requires user-driven sign-in and never bypasses MFA, CAPTCHAs, or provider restrictions.
 
 ## Remaining limitations (local single-user mode)
 
 - Local and Docker Compose setups run in single-user mode (`owner_id = 'local'`) with no Testmania user login wall; bind ports to `127.0.0.1` only and do not expose them directly to the public internet.
-- `validateTargetUrl` performs lexical hostname/IP validation; a future hosted multi-tenant deployment must add DNS-resolution SSRF protection, egress firewalling, user authentication, tenant authorization, and hardened browser sandboxing.
+- `validateTargetDestination` performs lexical and DNS-resolution SSRF protection (blocking loopback/private/link-local/IPv4-mapped IPv6 unless `allowLocalTargets` is enabled) and browser/API runners enforce it on redirects and subresources; a future hosted multi-tenant deployment should additionally add network-layer egress firewalling, user authentication, tenant authorization, and hardened browser sandboxing.
 - Formal verification (`pnpm verify:formal`) covers `packages/core/src/state-machine.ts` invariants only and is not a security audit of the full application.

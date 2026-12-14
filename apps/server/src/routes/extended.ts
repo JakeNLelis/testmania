@@ -16,7 +16,6 @@ import {
   startLoopbackCallbackServer,
 } from "@testmania/ai";
 import {
-  captureResponsiveSnapshots,
   generateRunHtmlReport,
   generateRunZipBundle,
 } from "@testmania/browser";
@@ -39,6 +38,23 @@ interface PendingChatGptOAuth {
   close: () => void;
 }
 
+interface PendingCaptureJob {
+  reviewId: string;
+  targetUrl: string;
+  allowedHosts: string[];
+  storageStateJson: string | null;
+  referencePngBase64: string | null;
+  resolve: (review: unknown) => void;
+  reject: (err: Error) => void;
+}
+
+interface PendingWebCallback {
+  attemptId: string;
+  state: string;
+  resolve: (cb: { code: string; clientId: string | null }) => void;
+  reject: (err: Error) => void;
+}
+
 export function registerExtendedRoutes(params: {
   app: FastifyInstance;
   repo: TestmaniaRepository;
@@ -48,12 +64,26 @@ export function registerExtendedRoutes(params: {
 }) {
   const { app, repo, artifactStore, eventBus, dataDir } = params;
   const pendingOAuth = new Map<string, PendingChatGptOAuth>();
+  const pendingCaptureQueue: PendingCaptureJob[] = [];
+  const activeCaptures = new Map<string, PendingCaptureJob>();
+  const pendingWebCallbacks = new Map<string, PendingWebCallback>();
 
   app.addHook("onClose", async () => {
     for (const attempt of pendingOAuth.values()) {
       attempt.close();
     }
     pendingOAuth.clear();
+    for (const job of pendingCaptureQueue.splice(0)) {
+      job.reject(new Error("Server shutting down"));
+    }
+    for (const job of activeCaptures.values()) {
+      job.reject(new Error("Server shutting down"));
+    }
+    activeCaptures.clear();
+    for (const cb of pendingWebCallbacks.values()) {
+      cb.reject(new Error("Server shutting down"));
+    }
+    pendingWebCallbacks.clear();
   });
 
   // --- Run HTML & ZIP Exports ---
@@ -111,18 +141,100 @@ export function registerExtendedRoutes(params: {
       ? await artifactStore.get(review.referenceArtifactId)
       : null;
 
+    const allowedHosts = Array.from(
+      new Set(
+        repo
+          .listEnvironments(review.projectId)
+          .flatMap((env) => env.allowedOrigins)
+          .map((origin) => {
+            try {
+              return new URL(origin).host;
+            } catch {
+              return "";
+            }
+          })
+          .filter(Boolean),
+      ),
+    );
+
     try {
-      const captured = await captureResponsiveSnapshots({
-        targetUrl: review.targetUrl,
-        allowLocalTargets: true,
-        storageStateJson: secrets?.sessionStateJson ?? null,
-        referencePngBuffer: referencePng,
+      const updated = await new Promise<unknown>((resolvePromise, rejectPromise) => {
+        const timer = setTimeout(() => {
+          const idx = pendingCaptureQueue.findIndex((j) => j.reviewId === review.id);
+          if (idx >= 0) pendingCaptureQueue.splice(idx, 1);
+          activeCaptures.delete(review.id);
+          rejectPromise(new Error("Timed out waiting for a worker to capture responsive snapshots"));
+        }, 45_000);
+
+        pendingCaptureQueue.push({
+          reviewId: review.id,
+          targetUrl: review.targetUrl,
+          allowedHosts,
+          storageStateJson: secrets?.sessionStateJson ?? null,
+          referencePngBase64: referencePng ? referencePng.toString("base64") : null,
+          resolve: (res) => {
+            clearTimeout(timer);
+            resolvePromise(res);
+          },
+          reject: (err) => {
+            clearTimeout(timer);
+            rejectPromise(err);
+          },
+        });
       });
 
+      return { review: updated };
+    } catch (error) {
+      return reply.code(502).send({
+        error: error instanceof Error ? error.message : "Responsive capture failed",
+      });
+    }
+  });
+
+  app.post("/api/worker/capture-claim", async (_request, reply) => {
+    const job = pendingCaptureQueue.shift();
+    if (!job) return reply.code(204).send();
+    activeCaptures.set(job.reviewId, job);
+    return {
+      reviewId: job.reviewId,
+      targetUrl: job.targetUrl,
+      allowedHosts: job.allowedHosts,
+      storageStateJson: job.storageStateJson,
+      referencePngBase64: job.referencePngBase64,
+    };
+  });
+
+  app.post("/api/worker/reviews/:reviewId/capture-complete", async (request, reply) => {
+    const id = ReviewIdSchema.safeParse((request.params as { reviewId: string }).reviewId);
+    if (!id.success) return reply.code(400).send({ error: "Invalid reviewId" });
+    const review = repo.getDesignReview(id.data);
+    if (!review) return reply.code(404).send({ error: "Design review not found" });
+
+    const job = activeCaptures.get(review.id);
+    activeCaptures.delete(review.id);
+
+    const body = (request.body ?? {}) as {
+      ok?: boolean;
+      error?: string;
+      snapshots?: Array<{
+        preset: "desktop" | "tablet" | "mobile";
+        viewport: { width: number; height: number };
+        pngBase64: string;
+        diffPngBase64?: string | null;
+        diffRatio?: number | null;
+      }>;
+    };
+
+    if (!body.ok) {
+      job?.reject(new Error(body.error ?? "Worker responsive capture failed"));
+      return { ok: true };
+    }
+
+    try {
       const snapshots: ResponsiveSnapshot[] = [];
-      for (const item of captured) {
+      for (const item of body.snapshots ?? []) {
         const artifactId = createId<"ArtifactId">("art");
-        const stored = await artifactStore.put(artifactId, item.pngBuffer);
+        const stored = await artifactStore.put(artifactId, Buffer.from(item.pngBase64, "base64"));
         repo.recordArtifact({
           id: artifactId,
           projectId: review.projectId,
@@ -135,9 +247,9 @@ export function registerExtendedRoutes(params: {
         });
 
         let diffArtifactId = null;
-        if (item.diffPngBuffer) {
+        if (item.diffPngBase64) {
           const dId = createId<"ArtifactId">("art");
-          const storedDiff = await artifactStore.put(dId, item.diffPngBuffer);
+          const storedDiff = await artifactStore.put(dId, Buffer.from(item.diffPngBase64, "base64"));
           repo.recordArtifact({
             id: dId,
             projectId: review.projectId,
@@ -163,11 +275,12 @@ export function registerExtendedRoutes(params: {
       }
 
       const updated = repo.addDesignReviewSnapshots(review.id, snapshots);
+      job?.resolve(updated);
       return { review: updated };
     } catch (error) {
-      return reply.code(400).send({
-        error: error instanceof Error ? error.message : "Responsive capture failed",
-      });
+      const err = error instanceof Error ? error : new Error("Failed to store captured snapshots");
+      job?.reject(err);
+      return reply.code(400).send({ error: err.message });
     }
   });
 
@@ -342,9 +455,58 @@ export function registerExtendedRoutes(params: {
       : null;
 
     const challenge = createOAuthChallenge();
-    const loopback = await startLoopbackCallbackServer({ expectedState: challenge.state });
+    const attemptId = createId("siwc");
+    const configuredRedirect = process.env.TESTMANIA_CHATGPT_REDIRECT_URI?.trim() || "";
+
+    let redirectUri: string;
+    let waitForCallback: Promise<{ code: string; clientId: string | null }>;
+    let closeListener: () => void;
+
+    if (configuredRedirect) {
+      let parsedRedirect: URL;
+      try {
+        parsedRedirect = new URL(configuredRedirect);
+      } catch {
+        return reply.code(500).send({ error: "Invalid TESTMANIA_CHATGPT_REDIRECT_URI" });
+      }
+      if (parsedRedirect.protocol !== "http:" || parsedRedirect.hostname !== "127.0.0.1" || parsedRedirect.pathname !== "/auth/callback") {
+        return reply.code(500).send({
+          error: "TESTMANIA_CHATGPT_REDIRECT_URI must use http://127.0.0.1:<port>/auth/callback",
+        });
+      }
+      redirectUri = parsedRedirect.toString();
+      let timeoutHandle: ReturnType<typeof setTimeout> | null = null;
+      waitForCallback = new Promise<{ code: string; clientId: string | null }>((resolvePromise, rejectPromise) => {
+        timeoutHandle = setTimeout(() => {
+          pendingWebCallbacks.delete(challenge.state);
+          rejectPromise(new Error("Sign in with ChatGPT timed out waiting for callback"));
+        }, 300_000);
+        pendingWebCallbacks.set(challenge.state, {
+          attemptId,
+          state: challenge.state,
+          resolve: (cb) => {
+            if (timeoutHandle) clearTimeout(timeoutHandle);
+            resolvePromise(cb);
+          },
+          reject: (err) => {
+            if (timeoutHandle) clearTimeout(timeoutHandle);
+            rejectPromise(err);
+          },
+        });
+      });
+      closeListener = () => {
+        if (timeoutHandle) clearTimeout(timeoutHandle);
+        pendingWebCallbacks.delete(challenge.state);
+      };
+    } else {
+      const loopback = await startLoopbackCallbackServer({ expectedState: challenge.state });
+      redirectUri = loopback.redirectUri;
+      waitForCallback = loopback.waitForCallback;
+      closeListener = loopback.close;
+    }
+
     const authorizeUrl = buildChatGptAuthorizeUrl({
-      redirectUri: loopback.redirectUri,
+      redirectUri,
       extAgentHostId: hostId,
       state: challenge.state,
       nonce: challenge.nonce,
@@ -355,16 +517,15 @@ export function registerExtendedRoutes(params: {
       agentNameHint: "Testmania",
     });
 
-    const attemptId = createId("siwc");
     const entry: PendingChatGptOAuth = {
       attemptId,
       status: "pending",
-      close: loopback.close,
+      close: closeListener,
     };
     pendingOAuth.set(attemptId, entry);
 
     // Complete OAuth exchange asynchronously once user finishes browser consent
-    void loopback.waitForCallback
+    void waitForCallback
       .then(async (cb) => {
         const clientId = cb.clientId ?? existingProfile?.oauthClientId;
         if (!clientId) {
@@ -374,7 +535,7 @@ export function registerExtendedRoutes(params: {
           code: cb.code,
           clientId,
           codeVerifier: challenge.verifier,
-          redirectUri: loopback.redirectUri,
+          redirectUri,
           expectedNonce: challenge.nonce,
           extAgentHostId: hostId,
         });
@@ -420,10 +581,76 @@ export function registerExtendedRoutes(params: {
     return reply.code(200).send({
       attemptId,
       authorizeUrl,
-      redirectUri: loopback.redirectUri,
+      redirectUri,
       extAgentHostId: hostId,
       manageUsageUrl: CHATGPT_DEFAULT_ENDPOINTS.manageUsageUrl,
     });
+  });
+
+  app.get("/auth/callback", async (request, reply) => {
+    const query = (request.query ?? {}) as Record<string, string | undefined>;
+    const state = query.state ?? "";
+    const pending = pendingWebCallbacks.get(state);
+    if (!pending) {
+      return reply
+        .code(400)
+        .type("text/html; charset=utf-8")
+        .send("<!doctype html><html><body><h1>Invalid or expired OAuth state</h1><p>Return to Testmania and start Sign in with ChatGPT again.</p></body></html>");
+    }
+    pendingWebCallbacks.delete(state);
+    if (query.error) {
+      pending.reject(new Error(query.error_description || query.error));
+      return reply
+        .code(400)
+        .type("text/html; charset=utf-8")
+        .send("<!doctype html><html><body><h1>ChatGPT authorization failed</h1><p>You may return to Testmania.</p></body></html>");
+    }
+    if (!query.code) {
+      pending.reject(new Error("Missing authorization code in callback"));
+      return reply
+        .code(400)
+        .type("text/html; charset=utf-8")
+        .send("<!doctype html><html><body><h1>Missing authorization code</h1></body></html>");
+    }
+    pending.resolve({ code: query.code, clientId: query.client_id ?? null });
+    return reply
+      .code(200)
+      .type("text/html; charset=utf-8")
+      .send("<!doctype html><html><body><h1>Sign in with ChatGPT complete</h1><p>You may close this tab and return to Testmania.</p></body></html>");
+  });
+
+  app.post("/api/providers/chatgpt/complete-oauth", async (request, reply) => {
+    const body = (request.body ?? {}) as { attemptId?: string; callbackUrl?: string };
+    if (!body.attemptId || !body.callbackUrl) {
+      return reply.code(400).send({ error: "attemptId and callbackUrl are required" });
+    }
+    let parsed: URL;
+    try {
+      parsed = new URL(body.callbackUrl.trim());
+    } catch {
+      return reply.code(400).send({ error: "Invalid callbackUrl" });
+    }
+    if (parsed.pathname !== "/auth/callback") {
+      return reply.code(400).send({ error: "Callback URL must point to /auth/callback" });
+    }
+    const state = parsed.searchParams.get("state") ?? "";
+    const pending = pendingWebCallbacks.get(state);
+    if (!pending || pending.attemptId !== body.attemptId) {
+      return reply.code(400).send({ error: "State does not match a pending web OAuth attempt" });
+    }
+    pendingWebCallbacks.delete(state);
+    const err = parsed.searchParams.get("error");
+    if (err) {
+      pending.reject(new Error(parsed.searchParams.get("error_description") || err));
+      return { ok: false };
+    }
+    const code = parsed.searchParams.get("code");
+    if (!code) {
+      pending.reject(new Error("Callback URL did not contain code"));
+      return reply.code(400).send({ error: "Callback URL did not contain code" });
+    }
+    pending.resolve({ code, clientId: parsed.searchParams.get("client_id") });
+    return { ok: true };
   });
 
   app.get("/api/providers/chatgpt/oauth-status/:attemptId", async (request, reply) => {

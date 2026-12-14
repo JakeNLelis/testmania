@@ -9,6 +9,7 @@ services:
       PORT: "43123"
       TESTMANIA_DATA_DIR: "/data"
       TESTMANIA_EXAMPLE_APP_URL: "http://example-app:43199"
+      TESTMANIA_CHATGPT_REDIRECT_URI: "http://127.0.0.1:${TESTMANIA_WEB_PORT:-48173}/auth/callback"
     volumes:
       - testmania_data:/data
     healthcheck:

@@ -63,6 +63,6 @@ With Docker Engine and Compose installed:
 docker compose up --build
 ```
 
-Open `http://127.0.0.1:48173` (override host port with `TESTMANIA_WEB_PORT`). SQLite metadata, encrypted secrets key, and artifacts persist across restarts in the `testmania_data` volume mounted to `/data` in the `server` container. The `worker` container bundles Playwright Chromium and includes `host.docker.internal` mapping for testing targets running on your host as well as the bundled `example-app` container (`http://example-app:43199`).
+Open `http://127.0.0.1:48173` (override host port with `TESTMANIA_WEB_PORT`). SQLite metadata, encrypted secrets key, and artifacts persist across restarts in the `testmania_data` volume mounted to `/data` in the `server` container. The `worker` container bundles Playwright Chromium for both test runs and 3-viewport Design Review responsive captures, and includes `host.docker.internal` mapping for testing targets running on your host as well as the bundled `example-app` container (`http://example-app:43199`). The `web` nginx proxy forwards `/auth/callback` to `server:43123` so Sign in with ChatGPT loopback callbacks work through the published web port (`TESTMANIA_CHATGPT_REDIRECT_URI`).
 
 Stop and remove containers/network with `docker compose down` (add `-v` only if you want to wipe persisted data). This Compose configuration is designed for local self-hosting and does not include hosted multi-user authentication or public internet hardening.
