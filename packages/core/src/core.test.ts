@@ -10,6 +10,7 @@ import {
   SecretBox,
   createId,
   transitionRun,
+  validateTargetDestination,
   validateTargetUrl,
 } from "./index.js";
 
@@ -83,7 +84,7 @@ test("run state machine enforces valid lifecycle and prevents cancel overwrite",
   assert.equal(retryExhausted.ok, false);
 });
 
-test("URL/SSRF guard allows local targets in local mode and blocks cloud metadata & bad schemes", () => {
+test("URL/SSRF guard blocks metadata, IPv4-mapped IPv6, fe80::/10, and DNS aliases", async () => {
   assert.equal(
     validateTargetUrl("http://127.0.0.1:43199/login", { allowLocalTargets: true }).ok,
     true,
@@ -94,6 +95,24 @@ test("URL/SSRF guard allows local targets in local mode and blocks cloud metadat
   );
   assert.equal(
     validateTargetUrl("http://169.254.169.254/latest/meta-data/", { allowLocalTargets: true }).ok,
+    false,
+  );
+  // IPv4-mapped IPv6 normalized to hex by URL()
+  assert.equal(
+    validateTargetUrl("http://[::ffff:169.254.169.254]/", { allowLocalTargets: false }).ok,
+    false,
+  );
+  assert.equal(
+    validateTargetUrl("http://[::ffff:169.254.169.254]/", { allowLocalTargets: true }).ok,
+    false,
+  );
+  assert.equal(
+    validateTargetUrl("http://[::ffff:10.0.0.1]/", { allowLocalTargets: true }).ok,
+    false,
+  );
+  // fe80::/10 covers fe80..febf including fe90::1
+  assert.equal(
+    validateTargetUrl("http://[fe90::1]/", { allowLocalTargets: true }).ok,
     false,
   );
   assert.equal(
@@ -108,15 +127,41 @@ test("URL/SSRF guard allows local targets in local mode and blocks cloud metadat
     validateTargetUrl("https://user:pass@example.com", { allowLocalTargets: true }).ok,
     false,
   );
+
+  // DNS alias resolving to metadata or private IP must be blocked
+  const dnsMeta = await validateTargetDestination(
+    "http://alias.example.test/secret",
+    { allowLocalTargets: true },
+    async () => [{ address: "169.254.169.254", family: 4 }],
+  );
+  assert.equal(dnsMeta.ok, false);
+
+  const dnsFe90 = await validateTargetDestination(
+    "http://alias6.example.test/secret",
+    { allowLocalTargets: true },
+    async () => [{ address: "fe90::1", family: 6 }],
+  );
+  assert.equal(dnsFe90.ok, false);
+
+  const dnsLocalAllowed = await validateTargetDestination(
+    "http://localhost:43199/",
+    { allowLocalTargets: true },
+    async () => [{ address: "127.0.0.1", family: 4 }],
+  );
+  assert.equal(dnsLocalAllowed.ok, true);
 });
 
-test("SecretBox encrypts, decrypts, detects tampering, and writes keyfile with 0600 permissions", () => {
+test("SecretBox encrypts, decrypts, detects tampering, and protects keyfile per platform", () => {
   const dir = mkdtempSync(join(tmpdir(), "testmania-secret-"));
   try {
     const keyPath = join(dir, "secret.key");
     const box = SecretBox.fromEnvOrKeyfile(keyPath, "");
     const stat = statSync(keyPath);
-    assert.equal(stat.mode & 0o777, 0o600);
+    if (process.platform !== "win32") {
+      assert.equal(stat.mode & 0o777, 0o600);
+    } else {
+      assert.ok(stat.isFile());
+    }
 
     const encrypted = box.encrypt("super-secret-token");
     assert.ok(!encrypted.includes("super-secret-token"));
